@@ -69,12 +69,4 @@ app.UseAuthorization();
 
 app.MapControllers();
 
-app.MapGet("/test-db", async (MeteoStyleContext db) =>
-{
-    bool canConnect = await db.Database.CanConnectAsync();
-    return canConnect
-        ? Results.Ok("資料庫連線與查詢成功！")
-        : Results.Problem("無法連線至資料庫");
-});
-
 app.Run();
