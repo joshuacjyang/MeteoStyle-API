@@ -1,5 +1,8 @@
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using prjMeteoStyle.Data;
+
 var builder = WebApplication.CreateBuilder(args);
 
 // ================================
@@ -19,25 +22,26 @@ if (string.IsNullOrWhiteSpace(connectionString))
 builder.Services.AddDbContext<MeteoStyleContext>(options =>
     options.UseSqlServer(connectionString));
 
-
 // ================================
-// 3. 註冊 Controller 與 OpenAPI
+// 3. 註冊 Controller（含循環參考忽略）、HttpClient 與 OpenAPI
 // ================================
-// Add services to the container.
-builder.Services.AddControllers();
-// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
+builder.Services.AddControllers()
+    .AddJsonOptions(options =>
+    {
+        options.JsonSerializerOptions.ReferenceHandler = ReferenceHandler.IgnoreCycles;
+        options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+        options.JsonSerializerOptions.MaxDepth = 64;
+    });
+builder.Services.AddHttpClient();
 builder.Services.AddOpenApi();
 
 // ================================
 // 4. 設定 CORS
 // ================================
-
-// 從 Configuration 取得允許的前端網址
 var allowedOrigins = builder.Configuration
     .GetSection("Cors:AllowedOrigins")
-    .Get<string[]>() ?? Array.Empty<string>();
+    .Get<string[]>() ?? new[] { "http://localhost:5183" };
 
-// 設定 CORS
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("VuePolicy", policy =>
@@ -60,9 +64,9 @@ app.UseHttpsRedirection();
 
 app.UseRouting();
 
-//================================
+// ================================
 // 啟用 CORS
-//===============================
+// ================================
 app.UseCors("VuePolicy");
 
 app.UseAuthorization();
