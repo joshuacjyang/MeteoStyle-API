@@ -1,102 +1,57 @@
-﻿using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc;
-using prjMeteoStyle.Data;
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.AspNetCore.Mvc;
+using prjMeteoStyle.Common;
 using prjMeteoStyle.DTOs.Brands;
-using prjMeteoStyle.Models;
+using prjMeteoStyle.Services.Brands;
 
-namespace prjMeteoStyle.Controllers
+namespace prjMeteoStyle.Controllers 
 {
     [Route("api/[controller]")]
     [ApiController]
     public class BrandsController : ControllerBase
     {
-        private readonly MeteoStyleContext _context;
-        public BrandsController(MeteoStyleContext context)
+        private readonly IBrandService _brandService;
+        public BrandsController(IBrandService brandService)
         {
-            _context = context;
+            _brandService = brandService;
         }
 
         [HttpGet]
         public async Task<IActionResult> GetBrands()
         {
-            var brands = await _context.Brands.ToListAsync();
+            var brands = await _brandService.GetAllAsync();
             return Ok(brands);
         }
 
         [HttpGet("{id}")]
         public async Task<IActionResult> GetBrand(long id)
         {
-            var brand = await _context.Brands
-                    .FindAsync(id);
-            if (brand == null)
-            {
-                return NotFound();
-            }
-            else
-            {
-                return Ok(brand);
-            }
+            var brand = await _brandService.GetByIdAsync(id);
+            if (brand == null) return NotFound();
+            return Ok(brand);
         }
         [HttpPost]
         public async Task<IActionResult> CreateBrand(BrandCreateDto dto)
         {
-            var isExist = await _context.Brands.AnyAsync(b => b.BrandName == dto.BrandName);
-            if (isExist)
-            {
-                return Conflict("品牌名稱已存在");
-            }
-            var brand = new Brand
-            {
-                BrandName = dto.BrandName,
-                Description = dto.Description,
-                IsActive = dto.IsActive
-            };
-
-            _context.Brands.Add(brand);
-            await _context.SaveChangesAsync();
+            var brand = await _brandService.CreateAsync(dto);
+            if (brand == null) return Conflict("該品牌已存在");
             return CreatedAtAction(nameof(GetBrand), new { id = brand.BrandId }, brand);
         }
 
         [HttpPut("{id}")]
         public async Task<IActionResult> UpdateBrand(long id, BrandUpdateDto dto)
         {
-            var brand = await _context.Brands.FindAsync(id);
-            if (brand == null)
-            {
-                return NotFound();
-            }
-
-            var isExist = await _context.Brands.AnyAsync(p => p.BrandName == dto.BrandName && p.BrandId != id);
-
-            if (isExist)
-            {
-                return Conflict("該品牌已存在");
-            }
-            brand.BrandName = dto.BrandName;
-            brand.IsActive = dto.IsActive;
-            brand.Description = dto.Description;
-            await _context.SaveChangesAsync();
+            var result = await _brandService.UpdateAsync(id, dto);
+            if (result == ServiceResult.NotFound) return NotFound();
+            if (result == ServiceResult.Conflict) return Conflict("該品牌已存在");
             return NoContent();
         }
 
         [HttpDelete("{id}")]
-        public async Task<IActionResult> DeleteBrand(long id) 
+        public async Task<IActionResult> DeleteBrand(long id)
         {
-            var brand = await _context.Brands.FindAsync(id);
-            if (brand == null)
-            {
-                return NotFound();
-            }
-
-            var hasproduct = await _context.Products.AnyAsync(p=>p.BrandId==id);
-            if (hasproduct)
-            {
-                return Conflict("品牌內還有商品");
-            }
-            _context.Brands.Remove(brand);
-
-            await _context.SaveChangesAsync();
+            var result = await _brandService.DeleteAsync(id);
+            if (result == ServiceResult.NotFound) return NotFound();
+            if (result == ServiceResult.Conflict) return Conflict("此品牌底下還有商品，無法刪除");
             return NoContent();
         }
 
