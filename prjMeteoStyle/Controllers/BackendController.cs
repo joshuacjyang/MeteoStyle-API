@@ -323,10 +323,10 @@ namespace prjMeteoStyle.Controllers
         }
 
         // =========================================================================
-        // 2. Tab 1：建立商品主檔 (SPU) + 多規格 (SKU) + 初始庫存 (POST: /api/backend/products)
+        // 2. Tab 1：建立商品主檔 (SPU) + 選填規格 (SKU) 與商品照片 (POST: /api/backend/products)
         // =========================================================================
         [HttpPost("products")]
-        public async Task<IActionResult> CreateProduct([FromBody] CreateProductWithVariantsDto dto)
+        public async Task<IActionResult> CreateProduct([FromForm] CreateProductWithVariantsDto dto, IFormFile? imageFile)
         {
             if (string.IsNullOrWhiteSpace(dto.ProductName))
                 return BadRequest(new { success = false, message = "商品名稱不可為空" });
@@ -346,7 +346,7 @@ namespace prjMeteoStyle.Controllers
                     IsWaterResistant = dto.IsWaterResistant,
                     LayerType = dto.LayerType,
                     Description = dto.Description,
-                    Status = "ACTIVE",
+                    Status = string.IsNullOrWhiteSpace(dto.Status) ? "ON_SALE" : dto.Status,
                     CreatedAt = DateTime.Now
                 };
                 _db.Products.Add(product);
@@ -355,37 +355,40 @@ namespace prjMeteoStyle.Controllers
                 long targetWarehouseId = dto.InitialWarehouseId
                     ?? await _db.Warehouses.Select(w => w.WarehouseId).FirstOrDefaultAsync();
 
-                foreach (var v in dto.Variants)
+                if (dto.Variants != null && dto.Variants.Count > 0)
                 {
-                    var variant = new ProductVariant
+                    foreach (var v in dto.Variants)
                     {
-                        ProductId = product.ProductId,
-                        Sku = string.IsNullOrWhiteSpace(v.SkuCode)
-                            ? $"SKU-{product.ProductId}-{Random.Shared.Next(100, 999)}"
-                            : v.SkuCode.Trim(),
-                        Color = v.Color.Trim(),
-                        Size = v.Size.Trim(),
-                        IsActive = true
-                    };
-                    _db.ProductVariants.Add(variant);
-                    await _db.SaveChangesAsync();
-
-                    if (targetWarehouseId > 0)
-                    {
-                        _db.Inventories.Add(new Inventory
+                        var variant = new ProductVariant
                         {
-                            WarehouseId = targetWarehouseId,
-                            VariantId = variant.VariantId,
-                            StockQuantity = v.InitialStock,
-                            SafetyStock = v.SafetyStock > 0 ? v.SafetyStock : 10,
-                            LastUpdated = DateTime.Now
-                        });
+                            ProductId = product.ProductId,
+                            Sku = string.IsNullOrWhiteSpace(v.SkuCode)
+                                ? $"SKU-{product.ProductId}-{Random.Shared.Next(100, 999)}"
+                                : v.SkuCode.Trim(),
+                            Color = v.Color.Trim(),
+                            Size = v.Size.Trim(),
+                            IsActive = true
+                        };
+                        _db.ProductVariants.Add(variant);
+                        await _db.SaveChangesAsync();
+
+                        if (targetWarehouseId > 0)
+                        {
+                            _db.Inventories.Add(new Inventory
+                            {
+                                WarehouseId = targetWarehouseId,
+                                VariantId = variant.VariantId,
+                                StockQuantity = v.InitialStock,
+                                SafetyStock = v.SafetyStock > 0 ? v.SafetyStock : 10,
+                                LastUpdated = DateTime.Now
+                            });
+                        }
                     }
+                    await _db.SaveChangesAsync();
                 }
 
-                await _db.SaveChangesAsync();
                 await tx.CommitAsync();
-                return Ok(new { success = true, message = $"商品「{product.ProductName}」與 {dto.Variants.Count} 項規格建檔完成！" });
+                return Ok(new { success = true, productId = product.ProductId, message = $"商品「{product.ProductName}」建檔完成！" });
             }
             catch (Exception ex)
             {
@@ -393,7 +396,6 @@ namespace prjMeteoStyle.Controllers
                 return StatusCode(500, new { success = false, message = $"建檔失敗：{ex.Message}" });
             }
         }
-
         // =========================================================================
         // 3. Tab 2：進貨單建立、驗收入庫、庫存水位調整與刪除
         // =========================================================================
@@ -403,14 +405,32 @@ namespace prjMeteoStyle.Controllers
             if (dto.Items == null || dto.Items.Count == 0)
                 return BadRequest(new { success = false, message = "進貨單至少需包含一筆商品規格" });
 
+            // 檢查並自動對應真實存在的外鍵 ID（避免前端預設值如 1 不在資料表中導致 FK 衝突）
+            long validSupplierId = await _db.Suppliers.AnyAsync(s => s.SupplierId == dto.SupplierId)
+                ? dto.SupplierId
+                : await _db.Suppliers.Select(s => s.SupplierId).FirstOrDefaultAsync();
+
+            long validWarehouseId = await _db.Warehouses.AnyAsync(w => w.WarehouseId == dto.WarehouseId)
+                ? dto.WarehouseId
+                : await _db.Warehouses.Select(w => w.WarehouseId).FirstOrDefaultAsync();
+
+            long validEmployeeId = await _db.Employees.AnyAsync(e => e.EmployeeId == dto.EmployeeId)
+                ? dto.EmployeeId
+                : await _db.Employees.Select(e => e.EmployeeId).FirstOrDefaultAsync();
+
+            if (validSupplierId == 0 || validWarehouseId == 0 || validEmployeeId == 0)
+            {
+                return BadRequest(new { success = false, message = "請先在「3. 基礎資料管理」建立至少一筆供應廠商、倉庫與員工資料" });
+            }
+
             using var tx = await _db.Database.BeginTransactionAsync();
             try
             {
                 var po = new PurchaseOrder
                 {
-                    SupplierId = dto.SupplierId,
-                    WarehouseId = dto.WarehouseId,
-                    EmployeeId = dto.EmployeeId,
+                    SupplierId = validSupplierId,
+                    WarehouseId = validWarehouseId,
+                    EmployeeId = validEmployeeId,
                     OrderDate = DateTime.Now,
                     Status = dto.Status,
                     TotalAmount = dto.Items.Sum(x => x.Quantity * x.UnitCost)
@@ -428,9 +448,9 @@ namespace prjMeteoStyle.Controllers
                         UnitCost = item.UnitCost
                     });
 
-                    if (dto.Status == "COMPLETED")
+                    if (dto.Status == "COMPLETED" || dto.Status == "RECEIVED")
                     {
-                        await UpsertInventoryAsync(dto.WarehouseId, item.VariantId, item.Quantity);
+                        await UpsertInventoryAsync(validWarehouseId, item.VariantId, item.Quantity);
                     }
                 }
 
@@ -441,10 +461,10 @@ namespace prjMeteoStyle.Controllers
             catch (Exception ex)
             {
                 await tx.RollbackAsync();
-                return StatusCode(500, new { success = false, message = $"建立失敗：{ex.Message}" });
+                var realError = ex.InnerException?.Message ?? ex.Message;
+                return StatusCode(500, new { success = false, message = $"建立失敗：{realError}" });
             }
         }
-
         [HttpPut("purchase-orders/{id}/complete")]
         public async Task<IActionResult> CompletePurchaseOrder(long id)
         {
@@ -692,7 +712,30 @@ namespace prjMeteoStyle.Controllers
                 return BadRequest(new { success = false, message = "無法刪除：該商品仍有庫存或進貨單關聯紀錄" });
             }
         }
+        [HttpPost("variants")]
+        public async Task<IActionResult> CreateVariant([FromBody] CreateVariantDto dto)
+        {
+            if (dto.ProductId <= 0)
+                return BadRequest(new { success = false, message = "請選擇所屬商品主檔" });
 
+            string rawSku = !string.IsNullOrWhiteSpace(dto.SkuCode) ? dto.SkuCode : (dto.Sku ?? string.Empty);
+
+            var variant = new ProductVariant
+            {
+                ProductId = dto.ProductId,
+                Sku = string.IsNullOrWhiteSpace(rawSku)
+                    ? $"SKU-{dto.ProductId}-{Random.Shared.Next(100, 999)}"
+                    : rawSku.Trim(),
+                Color = dto.Color.Trim(),
+                Size = dto.Size.Trim(),
+                IsActive = dto.IsActive
+            };
+
+            _db.ProductVariants.Add(variant);
+            await _db.SaveChangesAsync();
+
+            return Ok(new { success = true, variantId = variant.VariantId, message = $"規格「{variant.Sku}」新增成功！" });
+        }
         [HttpPut("variants/{id}")]
         public async Task<IActionResult> UpdateVariant(long id, [FromBody] UpdateVariantDto dto)
         {

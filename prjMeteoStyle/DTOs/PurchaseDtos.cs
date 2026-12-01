@@ -13,10 +13,10 @@
         public bool IsWaterResistant { get; set; }
         public string? LayerType { get; set; }
         public string? Description { get; set; }
+        public string? Status { get; set; }
         public long? InitialWarehouseId { get; set; }
         public List<VariantItemDto> Variants { get; set; } = new();
     }
-
     public class VariantItemDto
     {
         public string SkuCode { get; set; } = string.Empty;
@@ -73,6 +73,15 @@
     public class UpdateVariantDto
     {
         public string SkuCode { get; set; } = string.Empty;
+        public string Color { get; set; } = string.Empty;
+        public string Size { get; set; } = string.Empty;
+        public bool IsActive { get; set; } = true;
+    }
+    public class CreateVariantDto
+    {
+        public long ProductId { get; set; }
+        public string? Sku { get; set; }
+        public string? SkuCode { get; set; }
         public string Color { get; set; } = string.Empty;
         public string Size { get; set; } = string.Empty;
         public bool IsActive { get; set; } = true;
