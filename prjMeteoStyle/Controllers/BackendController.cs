@@ -513,14 +513,16 @@ namespace prjMeteoStyle.Controllers
         }
 
         [HttpPut("inventories/{id}")]
-        public async Task<IActionResult> UpdateInventory(long id, [FromBody] UpdateInventoryDto dto)
+        public async Task<IActionResult> UpdateInventory(long id, [FromBody] System.Text.Json.JsonElement rawBody)
         {
+            var body = UnwrapJsonBody(rawBody);
             var inv = await _db.Inventories.FindAsync(id);
             if (inv == null) return NotFound(new { success = false, message = "找不到庫存紀錄" });
 
-            inv.StockQuantity = dto.Quantity;
-            inv.SafetyStock = dto.SafetyStock;
+            inv.StockQuantity = GetJsonInt(body, inv.StockQuantity, "stockQuantity", "StockQuantity", "quantity", "Quantity");
+            inv.SafetyStock = GetJsonInt(body, inv.SafetyStock, "safetyStock", "SafetyStock");
             inv.LastUpdated = DateTime.Now;
+
             await _db.SaveChangesAsync();
             return Ok(new { success = true, message = "庫存數量與安全水位已更新" });
         }
@@ -583,10 +585,17 @@ namespace prjMeteoStyle.Controllers
                         if (string.IsNullOrWhiteSpace(sName))
                             return BadRequest(new { success = false, message = "供應商名稱不可為空" });
 
+                        var vat = GetJsonStr(body, "vat", "Vat", "taxId", "TaxId");
+                        if (string.IsNullOrWhiteSpace(vat))
+                            return BadRequest(new { success = false, message = "統一編號為必填欄位，請輸入 8 碼數字" });
+
+                        if (vat.Length != 8 || !vat.All(char.IsDigit))
+                            return BadRequest(new { success = false, message = "統一編號格式錯誤，必須為 8 碼純數字" });
+
                         _db.Suppliers.Add(new Supplier
                         {
                             SupplierName = sName,
-                            Vat = GetJsonStr(body, "vat", "Vat", "taxId", "TaxId"),
+                            Vat = vat,
                             ContactPerson = GetJsonStr(body, "contactPerson", "ContactPerson", "codeOrContact", "CodeOrContact"),
                             Phone = GetJsonStr(body, "phone", "Phone", "phoneOrAddress", "PhoneOrAddress"),
                             Address = GetJsonStr(body, "address", "Address", "extraInfo", "ExtraInfo"),
@@ -612,11 +621,13 @@ namespace prjMeteoStyle.Controllers
                         if (string.IsNullOrWhiteSpace(eName))
                             return BadRequest(new { success = false, message = "員工姓名不可為空" });
 
-                        var role = GetJsonStr(body, "role", "Role", "position", "Position", "codeOrContact", "CodeOrContact");
+                        var rawRole = GetJsonStr(body, "role", "Role", "position", "Position", "codeOrContact", "CodeOrContact");
+                        string normalizedRole = NormalizeEmployeeRole(rawRole);
+
                         _db.Employees.Add(new Employee
                         {
                             EmployeeName = eName,
-                            Role = string.IsNullOrWhiteSpace(role) ? "一般專員" : role
+                            Role = normalizedRole
                         });
                         break;
 
@@ -661,10 +672,19 @@ namespace prjMeteoStyle.Controllers
                 case "suppliers":
                     var sup = await _db.Suppliers.FindAsync(id);
                     if (sup == null) return NotFound(new { success = false, message = "找不到該供應商" });
+
                     if (TryGetJsonStr(body, out var sName, "supplierName", "SupplierName", "name", "Name") && !string.IsNullOrWhiteSpace(sName))
                         sup.SupplierName = sName;
-                    if (TryGetJsonStr(body, out var vat, "vat", "Vat", "taxId", "TaxId"))
-                        sup.Vat = vat;
+
+                    var updatedVat = GetJsonStr(body, "vat", "Vat", "taxId", "TaxId");
+                    if (string.IsNullOrWhiteSpace(updatedVat))
+                        return BadRequest(new { success = false, message = "統一編號不可清空，必須為 8 碼純數字" });
+
+                    if (updatedVat.Length != 8 || !updatedVat.All(char.IsDigit))
+                        return BadRequest(new { success = false, message = "統一編號格式錯誤，必須為 8 碼純數字" });
+
+                    sup.Vat = updatedVat;
+
                     if (TryGetJsonStr(body, out var cp, "contactPerson", "ContactPerson", "codeOrContact", "CodeOrContact"))
                         sup.ContactPerson = cp;
                     if (TryGetJsonStr(body, out var phone, "phone", "Phone", "phoneOrAddress", "PhoneOrAddress"))
@@ -672,7 +692,6 @@ namespace prjMeteoStyle.Controllers
                     if (TryGetJsonStr(body, out var addr, "address", "Address", "extraInfo", "ExtraInfo"))
                         sup.Address = addr;
                     break;
-
                 case "warehouses":
                     var wh = await _db.Warehouses.FindAsync(id);
                     if (wh == null) return NotFound(new { success = false, message = "找不到該倉庫" });
@@ -685,10 +704,12 @@ namespace prjMeteoStyle.Controllers
                 case "employees":
                     var emp = await _db.Employees.FindAsync(id);
                     if (emp == null) return NotFound(new { success = false, message = "找不到該員工" });
+
                     if (TryGetJsonStr(body, out var eName, "employeeName", "EmployeeName", "name", "Name") && !string.IsNullOrWhiteSpace(eName))
                         emp.EmployeeName = eName;
+
                     if (TryGetJsonStr(body, out var role, "role", "Role", "position", "Position", "codeOrContact", "CodeOrContact") && !string.IsNullOrWhiteSpace(role))
-                        emp.Role = role;
+                        emp.Role = NormalizeEmployeeRole(role);
                     break;
 
                 default:
@@ -1019,6 +1040,20 @@ namespace prjMeteoStyle.Controllers
             }
             result = 0;
             return false;
+        }
+        private static string NormalizeEmployeeRole(string? rawRole)
+        {
+            if (string.IsNullOrWhiteSpace(rawRole)) return "BUYER";
+
+            var trimmed = rawRole.Trim();
+            return trimmed switch
+            {
+                "採購專員" or "採購" => "BUYER",
+                "倉管主管" or "倉管" or "庫存管理員" => "WAREHOUSE_MANAGER",
+                "系統管理員" or "管理員" or "主管" => "ADMIN",
+                "一般專員" or "員工" or "門市人員" => "STAFF",
+                _ => trimmed.ToUpperInvariant()
+            };
         }
     }
 }
