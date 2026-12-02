@@ -232,96 +232,131 @@ namespace prjMeteoStyle.Controllers
         }
 
         // =========================================================================
-        // 1. Tab 1：紙本規格單 AI 掃描辨識 - 讀取 AiVisionApiKey (POST: /api/backend/ocr-scan)
+        // 1. Tab 1：紙本規格單 AI 掃描辨識 - Groq 視覺辨識
         // =========================================================================
         [HttpPost("ocr-scan")]
-        public async Task<IActionResult> ScanProductSpecSheet(IFormFile file)
+        public async Task<IActionResult> ScanProductSpecSheet()
         {
+            var file = Request.Form.Files.FirstOrDefault();
             if (file == null || file.Length == 0)
                 return BadRequest(new { success = false, message = "請選擇要掃描的紙本規格單圖片" });
+
+            // Groq 單一含圖片請求大小上限為 20MB（Base64 編碼後會再膨脹約 33%）
+            if (file.Length > 14 * 1024 * 1024)
+                return BadRequest(new { success = false, message = "圖片檔案過大，請壓縮後再上傳" });
 
             using var ms = new MemoryStream();
             await file.CopyToAsync(ms);
             string base64Image = Convert.ToBase64String(ms.ToArray());
             string mimeType = string.IsNullOrWhiteSpace(file.ContentType) ? "image/jpeg" : file.ContentType;
-            string dataUrl = $"data:{mimeType};base64,{base64Image}";
 
-            string? token = _config["AiVisionApiKey"] ?? Environment.GetEnvironmentVariable("GITHUB_TOKEN");
-            string endpoint = "https://models.inference.ai.azure.com/chat/completions";
-            string model = "gpt-4o-mini";
+            string? rawToken = _config["AiVisionApiKey"];
+            string token = new string((rawToken ?? string.Empty)
+                .Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-')
+                .ToArray());
 
             if (string.IsNullOrWhiteSpace(token))
-            {
                 return BadRequest(new { success = false, message = "尚未設定 AiVisionApiKey，請檢查 appsettings.json" });
-            }
 
-            var client = _httpClientFactory.CreateClient();
-            client.DefaultRequestHeaders.Authorization =
-                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            // 優先從設定檔讀取模型，預設改用 Groq 目前支援的視覺模型 qwen/qwen3.8-27b
+            string modelName = string.IsNullOrWhiteSpace(_config["GroqVisionModel"])
+                ? "qwen/qwen3.8-27b"
+                : _config["GroqVisionModel"]!;
 
-            var systemPrompt = "你是一個服飾進貨規格單 OCR 解析助手。請辨識圖片中的商品規格表，並嚴格只輸出合法的純 JSON 字串（不要包含 ```json 或任何解釋文字）。";
-            var userPrompt = """
-                請解析這張商品規格單，回傳以下 JSON 格式：
-                {
-                  "productName": "商品名稱",
-                  "basePrice": 0,
-                  "description": "材質與商品描述",
-                  "variants": [
-                    {
-                      "skuCode": "貨號",
-                      "color": "顏色",
-                      "size": "尺寸",
-                      "initialStock": 10,
-                      "safetyStock": 5
-                    }
-                  ]
-                }
-                """;
+            string keyHint = token.Length >= 8 ? $"{token[..8]}...(共{token.Length}碼)" : $"過短({token.Length}碼)";
 
-            var reqBody = new
+            var promptText = """
+        你是一個服飾進貨規格單 OCR 解析助手。請辨識圖片中的商品規格表，並嚴格只輸出合法的純 JSON 物件（不要包含 Markdown 標記或任何解釋文字）：
+        {
+          "brandName": "品牌名稱",
+          "categoryName": "分類名稱",
+          "productName": "商品名稱",
+          "basePrice": 0,
+          "salePrice": null,
+          "minTempC": 10,
+          "maxTempC": 25,
+          "layerType": "穿搭層次（內搭/中層/外層）",
+          "isWaterResistant": false,
+          "description": "材質與商品描述",
+          "variants": [
             {
-                model = model,
-                temperature = 0.1,
-                messages = new object[]
-                {
-                    new { role = "system", content = systemPrompt },
-                    new
-                    {
-                        role = "user",
-                        content = new object[]
-                        {
-                            new { type = "text", text = userPrompt },
-                            new { type = "image_url", image_url = new { url = dataUrl } }
-                        }
-                    }
-                }
-            };
-
-            var response = await client.PostAsJsonAsync(endpoint, reqBody);
-            var responseString = await response.Content.ReadAsStringAsync();
-
-            if (!response.IsSuccessStatusCode)
-            {
-                return StatusCode((int)response.StatusCode, new
-                {
-                    success = false,
-                    message = $"GitHub Models API 呼叫失敗：{responseString}"
-                });
+              "skuCode": "貨號",
+              "color": "顏色",
+              "size": "尺寸",
+              "initialStock": 10,
+              "safetyStock": 5
             }
-
-            using var doc = JsonDocument.Parse(responseString);
-            var rawContent = doc.RootElement
-                .GetProperty("choices")[0]
-                .GetProperty("message")
-                .GetProperty("content")
-                .GetString() ?? "{}";
-
-            rawContent = rawContent.Replace("```json", "").Replace("```", "").Trim();
-            var parsedData = JsonSerializer.Deserialize<object>(rawContent);
-
-            return Ok(new { success = true, data = parsedData });
+          ]
         }
+        """;
 
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
+
+            try
+            {
+                var uriBuilder = new UriBuilder("https", "api.groq.com", 443, "/openai/v1/chat/completions");
+                string dataUrl = $"data:{mimeType};base64,{base64Image}";
+
+                var groqBody = new
+                {
+                    model = modelName,
+                    temperature = 0.1,
+                    response_format = new { type = "json_object" },
+                    messages = new object[]
+                    {
+                new
+                {
+                    role = "user",
+                    content = new object[]
+                    {
+                        new { type = "text", text = promptText },
+                        new { type = "image_url", image_url = new { url = dataUrl } }
+                    }
+                }
+                    }
+                };
+
+                string jsonPayload = JsonSerializer.Serialize(groqBody);
+                using var req = new HttpRequestMessage(HttpMethod.Post, uriBuilder.Uri)
+                {
+                    Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json")
+                };
+                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                req.Headers.Accept.ParseAdd("application/json");
+
+                var res = await client.SendAsync(req);
+                var resStr = await res.Content.ReadAsStringAsync();
+
+                if (!res.IsSuccessStatusCode)
+                    return StatusCode((int)res.StatusCode, new { success = false, message = $"Groq API 呼叫失敗 ({res.StatusCode}) [{keyHint}]：{resStr}" });
+
+                using var doc = JsonDocument.Parse(resStr);
+                var rawContent = doc.RootElement
+                    .GetProperty("choices")[0]
+                    .GetProperty("message")
+                    .GetProperty("content")
+                    .GetString() ?? "{}";
+
+                int startIdx = rawContent.IndexOf('{');
+                int endIdx = rawContent.LastIndexOf('}');
+                if (startIdx >= 0 && endIdx > startIdx)
+                {
+                    rawContent = rawContent.Substring(startIdx, endIdx - startIdx + 1);
+                }
+
+                // 驗證確實為合法 JSON 物件後再回傳
+                using var parsedDoc = JsonDocument.Parse(rawContent);
+                return Ok(new { success = true, data = parsedDoc.RootElement.Clone() });
+            }
+            catch (JsonException jex)
+            {
+                return StatusCode(500, new { success = false, message = $"模型回傳非合法 JSON [{keyHint}]：{jex.Message}" });
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { success = false, message = $"AI 掃描解析例外 [{keyHint}]：{ex.Message}" });
+            }
+        }
         // =========================================================================
         // 2. Tab 1：建立商品主檔 (SPU) + 選填規格 (SKU) 與商品照片 (POST: /api/backend/products)
         // =========================================================================
@@ -650,74 +685,80 @@ namespace prjMeteoStyle.Controllers
         {
             var body = UnwrapJsonBody(rawBody);
 
-            switch (type.ToLower())
+            try
             {
-                case "brands":
-                    var brand = await _db.Brands.FindAsync(id);
-                    if (brand == null) return NotFound(new { success = false, message = "找不到該品牌" });
-                    if (TryGetJsonStr(body, out var bName, "brandName", "BrandName", "name", "Name") && !string.IsNullOrWhiteSpace(bName))
-                        brand.BrandName = bName;
-                    if (TryGetJsonStr(body, out var bDesc, "description", "Description", "codeOrContact", "CodeOrContact"))
-                        brand.Description = bDesc;
-                    break;
+                switch (type.ToLower())
+                {
+                    case "brands":
+                        var brand = await _db.Brands.FindAsync(id);
+                        if (brand == null) return NotFound(new { success = false, message = "找不到該品牌" });
+                        if (TryGetJsonStr(body, out var bName, "brandName", "BrandName", "name", "Name") && !string.IsNullOrWhiteSpace(bName))
+                            brand.BrandName = bName;
+                        if (TryGetJsonStr(body, out var bDesc, "description", "Description", "codeOrContact", "CodeOrContact"))
+                            brand.Description = bDesc;
+                        break;
 
-                case "categories":
-                    var cat = await _db.Categories.FindAsync(id);
-                    if (cat == null) return NotFound(new { success = false, message = "找不到該分類" });
-                    if (TryGetJsonStr(body, out var cName, "categoryName", "CategoryName", "name", "Name") && !string.IsNullOrWhiteSpace(cName))
-                        cat.CategoryName = cName;
-                    cat.SortOrder = GetJsonInt(body, cat.SortOrder, "sortOrder", "SortOrder");
-                    break;
+                    case "categories":
+                        var cat = await _db.Categories.FindAsync(id);
+                        if (cat == null) return NotFound(new { success = false, message = "找不到該分類" });
+                        if (TryGetJsonStr(body, out var cName, "categoryName", "CategoryName", "name", "Name") && !string.IsNullOrWhiteSpace(cName))
+                            cat.CategoryName = cName;
+                        cat.SortOrder = GetJsonInt(body, cat.SortOrder, "sortOrder", "SortOrder");
+                        break;
 
-                case "suppliers":
-                    var sup = await _db.Suppliers.FindAsync(id);
-                    if (sup == null) return NotFound(new { success = false, message = "找不到該供應商" });
+                    case "suppliers":
+                        var sup = await _db.Suppliers.FindAsync(id);
+                        if (sup == null) return NotFound(new { success = false, message = "找不到該供應商" });
+                        if (TryGetJsonStr(body, out var sName, "supplierName", "SupplierName", "name", "Name") && !string.IsNullOrWhiteSpace(sName))
+                            sup.SupplierName = sName;
 
-                    if (TryGetJsonStr(body, out var sName, "supplierName", "SupplierName", "name", "Name") && !string.IsNullOrWhiteSpace(sName))
-                        sup.SupplierName = sName;
+                        var updatedVat = GetJsonStr(body, "vat", "Vat", "taxId", "TaxId");
+                        if (string.IsNullOrWhiteSpace(updatedVat))
+                            return BadRequest(new { success = false, message = "統一編號不可清空，必須為 8 碼純數字" });
 
-                    var updatedVat = GetJsonStr(body, "vat", "Vat", "taxId", "TaxId");
-                    if (string.IsNullOrWhiteSpace(updatedVat))
-                        return BadRequest(new { success = false, message = "統一編號不可清空，必須為 8 碼純數字" });
+                        if (updatedVat.Length != 8 || !updatedVat.All(char.IsDigit))
+                            return BadRequest(new { success = false, message = "統一編號格式錯誤，必須為 8 碼純數字" });
 
-                    if (updatedVat.Length != 8 || !updatedVat.All(char.IsDigit))
-                        return BadRequest(new { success = false, message = "統一編號格式錯誤，必須為 8 碼純數字" });
+                        sup.Vat = updatedVat;
 
-                    sup.Vat = updatedVat;
+                        if (TryGetJsonStr(body, out var cp, "contactPerson", "ContactPerson", "codeOrContact", "CodeOrContact"))
+                            sup.ContactPerson = cp;
+                        if (TryGetJsonStr(body, out var phone, "phone", "Phone", "phoneOrAddress", "PhoneOrAddress"))
+                            sup.Phone = phone;
+                        if (TryGetJsonStr(body, out var addr, "address", "Address", "extraInfo", "ExtraInfo"))
+                            sup.Address = addr;
+                        break;
 
-                    if (TryGetJsonStr(body, out var cp, "contactPerson", "ContactPerson", "codeOrContact", "CodeOrContact"))
-                        sup.ContactPerson = cp;
-                    if (TryGetJsonStr(body, out var phone, "phone", "Phone", "phoneOrAddress", "PhoneOrAddress"))
-                        sup.Phone = phone;
-                    if (TryGetJsonStr(body, out var addr, "address", "Address", "extraInfo", "ExtraInfo"))
-                        sup.Address = addr;
-                    break;
-                case "warehouses":
-                    var wh = await _db.Warehouses.FindAsync(id);
-                    if (wh == null) return NotFound(new { success = false, message = "找不到該倉庫" });
-                    if (TryGetJsonStr(body, out var wName, "warehouseName", "WarehouseName", "name", "Name") && !string.IsNullOrWhiteSpace(wName))
-                        wh.WarehouseName = wName;
-                    if (TryGetJsonStr(body, out var loc, "location", "Location", "address", "Address", "phoneOrAddress", "PhoneOrAddress"))
-                        wh.Location = loc;
-                    break;
+                    case "warehouses":
+                        var wh = await _db.Warehouses.FindAsync(id);
+                        if (wh == null) return NotFound(new { success = false, message = "找不到該倉庫" });
+                        if (TryGetJsonStr(body, out var wName, "warehouseName", "WarehouseName", "name", "Name") && !string.IsNullOrWhiteSpace(wName))
+                            wh.WarehouseName = wName;
+                        if (TryGetJsonStr(body, out var loc, "location", "Location", "address", "Address", "phoneOrAddress", "PhoneOrAddress"))
+                            wh.Location = loc;
+                        break;
 
-                case "employees":
-                    var emp = await _db.Employees.FindAsync(id);
-                    if (emp == null) return NotFound(new { success = false, message = "找不到該員工" });
+                    case "employees":
+                        var emp = await _db.Employees.FindAsync(id);
+                        if (emp == null) return NotFound(new { success = false, message = "找不到該員工" });
+                        if (TryGetJsonStr(body, out var eName, "employeeName", "EmployeeName", "name", "Name") && !string.IsNullOrWhiteSpace(eName))
+                            emp.EmployeeName = eName;
+                        if (TryGetJsonStr(body, out var role, "role", "Role", "position", "Position", "codeOrContact", "CodeOrContact") && !string.IsNullOrWhiteSpace(role))
+                            emp.Role = NormalizeEmployeeRole(role);
+                        break;
 
-                    if (TryGetJsonStr(body, out var eName, "employeeName", "EmployeeName", "name", "Name") && !string.IsNullOrWhiteSpace(eName))
-                        emp.EmployeeName = eName;
+                    default:
+                        return BadRequest(new { success = false, message = "不支援的基礎資料類型" });
+                }
 
-                    if (TryGetJsonStr(body, out var role, "role", "Role", "position", "Position", "codeOrContact", "CodeOrContact") && !string.IsNullOrWhiteSpace(role))
-                        emp.Role = NormalizeEmployeeRole(role);
-                    break;
-
-                default:
-                    return BadRequest(new { success = false, message = "不支援的基礎資料類型" });
+                await _db.SaveChangesAsync();
+                return Ok(new { success = true, message = "基礎資料更新成功！" });
             }
-
-            await _db.SaveChangesAsync();
-            return Ok(new { success = true, message = "基礎資料更新成功！" });
+            catch (Exception ex)
+            {
+                var realError = ex.InnerException?.Message ?? ex.Message;
+                return StatusCode(500, new { success = false, message = $"更新失敗：{realError}" });
+            }
         }
 
         [HttpDelete("masters/{type}/{id}")]
@@ -919,7 +960,7 @@ namespace prjMeteoStyle.Controllers
         }
 
         // =========================================================================
-        // 私有輔助方法：庫存累加與 JSON 彈性解析
+        // 私有輔助方法：庫存累加、角色標準化與 JSON 彈性解析
         // =========================================================================
         private async Task UpsertInventoryAsync(long warehouseId, long variantId, int addQty)
         {
@@ -942,6 +983,21 @@ namespace prjMeteoStyle.Controllers
                 inv.StockQuantity += addQty;
                 inv.LastUpdated = DateTime.Now;
             }
+        }
+
+        private static string NormalizeEmployeeRole(string? rawRole)
+        {
+            if (string.IsNullOrWhiteSpace(rawRole)) return "BUYER";
+
+            var trimmed = rawRole.Trim();
+            return trimmed switch
+            {
+                "採購專員" or "採購" => "BUYER",
+                "倉管主管" or "倉管" or "庫存管理員" => "WAREHOUSE_MANAGER",
+                "系統管理員" or "管理員" or "主管" => "ADMIN",
+                "一般專員" or "員工" or "門市人員" => "STAFF",
+                _ => trimmed.ToUpperInvariant()
+            };
         }
 
         private static System.Text.Json.JsonElement UnwrapJsonBody(System.Text.Json.JsonElement root)
@@ -1040,20 +1096,6 @@ namespace prjMeteoStyle.Controllers
             }
             result = 0;
             return false;
-        }
-        private static string NormalizeEmployeeRole(string? rawRole)
-        {
-            if (string.IsNullOrWhiteSpace(rawRole)) return "BUYER";
-
-            var trimmed = rawRole.Trim();
-            return trimmed switch
-            {
-                "採購專員" or "採購" => "BUYER",
-                "倉管主管" or "倉管" or "庫存管理員" => "WAREHOUSE_MANAGER",
-                "系統管理員" or "管理員" or "主管" => "ADMIN",
-                "一般專員" or "員工" or "門市人員" => "STAFF",
-                _ => trimmed.ToUpperInvariant()
-            };
         }
     }
 }
