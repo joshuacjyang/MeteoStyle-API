@@ -1,0 +1,15 @@
+﻿using prjMeteoStyle.Common;
+using prjMeteoStyle.DTOs.Categories;
+
+namespace prjMeteoStyle.Services.Categories
+
+{
+    public interface ICategoryService
+    {
+
+        Task<List<CategoryDto>> GetAllAsync();
+        Task<CategoryDto?> GetByIdAsync(long id);
+        Task<ServiceResponse<CategoryDto>> CreateAsync(CategoryCreateDto dto);
+        
+    }
+}
