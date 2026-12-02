@@ -1,7 +1,9 @@
+// 引入資料驗證的工具
 using System.ComponentModel.DataAnnotations;
 
 namespace prjMeteoStyle.DTOs.Members;
 
+// 定義新增會員需要填寫的資料及檢查規則
 public sealed class CreateMemberRequest
 {
     [Required(ErrorMessage = "請填姓名")]
@@ -19,6 +21,7 @@ public sealed class CreateMemberRequest
     public string Password { get; init; } = "";
 }
 
+// 定義修改會員時可以提供的資料及檢查規則
 public sealed class UpdateMemberRequest
 {
     [Required(ErrorMessage = "請填姓名")]
@@ -32,6 +35,7 @@ public sealed class UpdateMemberRequest
     public string? Gender { get; init; }
 }
 
+// 定義後端要回傳給前端的會員資料
 public sealed record MemberResponse(
     long Id,
     string Name,
