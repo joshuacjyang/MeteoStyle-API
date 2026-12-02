@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using prjMeteoStyle.Data;
 using prjMeteoStyle.Services.Brands;
+using prjMeteoStyle.Services.Community;
 var builder = WebApplication.CreateBuilder(args);
 
 // ================================
@@ -22,6 +23,7 @@ if (string.IsNullOrWhiteSpace(connectionString))
 builder.Services.AddDbContext<MeteoStyleContext>(options =>
     options.UseSqlServer(connectionString));
 builder.Services.AddScoped<IBrandService, BrandService>();
+builder.Services.AddCommunity(); // 社群模組（HCJ），註冊內容見 Services/Community/CommunityServiceCollectionExtensions.cs
 
 // ================================
 // 3. 註冊 Controller（含循環參考忽略）、HttpClient 與 OpenAPI
