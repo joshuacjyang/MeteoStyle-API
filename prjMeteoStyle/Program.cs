@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using prjMeteoStyle.Data;
+using prjMeteoStyle.Services.Brands;
 var builder = WebApplication.CreateBuilder(args);
 
 // ================================
@@ -18,7 +19,7 @@ if (string.IsNullOrWhiteSpace(connectionString))
 // ================================
 builder.Services.AddDbContext<MeteoStyleContext>(options =>
     options.UseSqlServer(connectionString));
-
+builder.Services.AddScoped<IBrandService, BrandService>();
 
 // ================================
 // 3. 註冊 Controller 與 OpenAPI
@@ -47,6 +48,7 @@ builder.Services.AddCors(options =>
               .AllowAnyMethod();
     });
 });
+
 
 var app = builder.Build();
 
