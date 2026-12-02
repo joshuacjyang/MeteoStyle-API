@@ -48,5 +48,16 @@ namespace prjMeteoStyle.Controllers
             return CreatedAtAction(nameof(GetCategory), new { id = category.CategoryId }, category);
         }
 
+        [HttpPut("{id}")]
+        public async Task<IActionResult> UpdateCategory(long id, CategoryUpdateDto dto)
+        {
+            var response = await _categoryService.UpdateAsync(id, dto);
+
+            if (response.Result == ServiceResult.NotFound) return NotFound(response.Message);
+            if (response.Result == ServiceResult.BadRequest) return BadRequest(response.Message);
+            if (response.Result == ServiceResult.Conflict) return Conflict(response.Message);
+            
+            return NoContent();
+        }
     }
 }
