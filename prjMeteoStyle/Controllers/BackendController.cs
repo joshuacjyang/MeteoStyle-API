@@ -232,7 +232,7 @@ namespace prjMeteoStyle.Controllers
         }
 
         // =========================================================================
-        // 1. Tab 1：紙本規格單 AI 掃描辨識 - Groq 視覺辨識
+        // 1. Tab 1：紙本規格單 AI 掃描辨識 - Groq Cloud 視覺辨識 (POST: /api/backend/ocr-scan)
         // =========================================================================
         [HttpPost("ocr-scan")]
         public async Task<IActionResult> ScanProductSpecSheet()
@@ -240,10 +240,6 @@ namespace prjMeteoStyle.Controllers
             var file = Request.Form.Files.FirstOrDefault();
             if (file == null || file.Length == 0)
                 return BadRequest(new { success = false, message = "請選擇要掃描的紙本規格單圖片" });
-
-            // Groq 單一含圖片請求大小上限為 20MB（Base64 編碼後會再膨脹約 33%）
-            if (file.Length > 14 * 1024 * 1024)
-                return BadRequest(new { success = false, message = "圖片檔案過大，請壓縮後再上傳" });
 
             using var ms = new MemoryStream();
             await file.CopyToAsync(ms);
@@ -258,37 +254,32 @@ namespace prjMeteoStyle.Controllers
             if (string.IsNullOrWhiteSpace(token))
                 return BadRequest(new { success = false, message = "尚未設定 AiVisionApiKey，請檢查 appsettings.json" });
 
-            // 優先從設定檔讀取模型，預設改用 Groq 目前支援的視覺模型 qwen/qwen3.8-27b
-            string modelName = string.IsNullOrWhiteSpace(_config["GroqVisionModel"])
-                ? "qwen/qwen3.8-27b"
-                : _config["GroqVisionModel"]!;
-
             string keyHint = token.Length >= 8 ? $"{token[..8]}...(共{token.Length}碼)" : $"過短({token.Length}碼)";
 
             var promptText = """
-        你是一個服飾進貨規格單 OCR 解析助手。請辨識圖片中的商品規格表，並嚴格只輸出合法的純 JSON 物件（不要包含 Markdown 標記或任何解釋文字）：
-        {
-          "brandName": "品牌名稱",
-          "categoryName": "分類名稱",
-          "productName": "商品名稱",
-          "basePrice": 0,
-          "salePrice": null,
-          "minTempC": 10,
-          "maxTempC": 25,
-          "layerType": "穿搭層次（內搭/中層/外層）",
-          "isWaterResistant": false,
-          "description": "材質與商品描述",
-          "variants": [
-            {
-              "skuCode": "貨號",
-              "color": "顏色",
-              "size": "尺寸",
-              "initialStock": 10,
-              "safetyStock": 5
-            }
-          ]
-        }
-        """;
+                你是一個服飾進貨規格單 OCR 解析助手。請辨識圖片中的商品規格表，並嚴格只輸出合法的純 JSON 物件（不要包含 Markdown 標記或任何解釋文字）：
+                {
+                  "brandName": "品牌名稱",
+                  "categoryName": "分類名稱",
+                  "productName": "商品名稱",
+                  "basePrice": 0,
+                  "salePrice": null,
+                  "minTempC": 10,
+                  "maxTempC": 25,
+                  "layerType": "穿搭層次（內搭/中層/外層）",
+                  "isWaterResistant": false,
+                  "description": "材質與商品描述",
+                  "variants": [
+                    {
+                      "skuCode": "貨號",
+                      "color": "顏色",
+                      "size": "尺寸",
+                      "initialStock": 10,
+                      "safetyStock": 5
+                    }
+                  ]
+                }
+                """;
 
             using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
 
@@ -299,20 +290,20 @@ namespace prjMeteoStyle.Controllers
 
                 var groqBody = new
                 {
-                    model = modelName,
+                    model = "meta-llama/llama-4-scout-17b-16e-instruct",
                     temperature = 0.1,
                     response_format = new { type = "json_object" },
                     messages = new object[]
                     {
-                new
-                {
-                    role = "user",
-                    content = new object[]
-                    {
-                        new { type = "text", text = promptText },
-                        new { type = "image_url", image_url = new { url = dataUrl } }
-                    }
-                }
+                        new
+                        {
+                            role = "user",
+                            content = new object[]
+                            {
+                                new { type = "text", text = promptText },
+                                new { type = "image_url", image_url = new { url = dataUrl } }
+                            }
+                        }
                     }
                 };
 
@@ -344,21 +335,17 @@ namespace prjMeteoStyle.Controllers
                     rawContent = rawContent.Substring(startIdx, endIdx - startIdx + 1);
                 }
 
-                // 驗證確實為合法 JSON 物件後再回傳
-                using var parsedDoc = JsonDocument.Parse(rawContent);
-                return Ok(new { success = true, data = parsedDoc.RootElement.Clone() });
-            }
-            catch (JsonException jex)
-            {
-                return StatusCode(500, new { success = false, message = $"模型回傳非合法 JSON [{keyHint}]：{jex.Message}" });
+                var parsedData = JsonSerializer.Deserialize<object>(rawContent);
+                return Ok(new { success = true, data = parsedData });
             }
             catch (Exception ex)
             {
                 return StatusCode(500, new { success = false, message = $"AI 掃描解析例外 [{keyHint}]：{ex.Message}" });
             }
         }
+
         // =========================================================================
-        // 2. Tab 1：建立商品主檔 (SPU) + 選填規格 (SKU) 與商品照片 (POST: /api/backend/products)
+        // 2. Tab 1：建立商品主檔 (SPU) + 規格 (SKU) 與商品照片實體存檔 (POST: /api/backend/products)
         // =========================================================================
         [HttpPost("products")]
         public async Task<IActionResult> CreateProduct([FromForm] CreateProductWithVariantsDto dto, IFormFile? imageFile)
@@ -366,24 +353,60 @@ namespace prjMeteoStyle.Controllers
             if (string.IsNullOrWhiteSpace(dto.ProductName))
                 return BadRequest(new { success = false, message = "商品名稱不可為空" });
 
+            long validBrandId = await _db.Brands.AnyAsync(b => b.BrandId == dto.BrandId)
+                ? dto.BrandId
+                : await _db.Brands.Select(b => b.BrandId).FirstOrDefaultAsync();
+
+            long validCategoryId = await _db.Categories.AnyAsync(c => c.CategoryId == dto.CategoryId)
+                ? dto.CategoryId
+                : await _db.Categories.Select(c => c.CategoryId).FirstOrDefaultAsync();
+
+            if (validBrandId == 0 || validCategoryId == 0)
+                return BadRequest(new { success = false, message = "請先在「3. 基礎資料管理」建立至少一筆品牌與分類資料" });
+
             using var tx = await _db.Database.BeginTransactionAsync();
             try
             {
+                string? savedImageUrl = null;
+                var uploadFile = imageFile ?? Request.Form.Files.FirstOrDefault();
+                if (uploadFile != null && uploadFile.Length > 0)
+                {
+                    string ext = Path.GetExtension(uploadFile.FileName).ToLowerInvariant();
+                    var allowedExts = new[] { ".jpg", ".jpeg", ".png", ".webp", ".gif" };
+                    if (!allowedExts.Contains(ext))
+                        return BadRequest(new { success = false, message = "僅支援 jpg、png、webp 或 gif 格式的商品照片" });
+
+                    string uploadFolder = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "images", "products");
+                    if (!Directory.Exists(uploadFolder))
+                        Directory.CreateDirectory(uploadFolder);
+
+                    string fileName = $"prod_{DateTime.Now:yyyyMMddHHmmss}_{Guid.NewGuid():N}{ext}";
+                    string fullPath = Path.Combine(uploadFolder, fileName);
+
+                    using (var stream = new FileStream(fullPath, FileMode.Create))
+                    {
+                        await uploadFile.CopyToAsync(stream);
+                    }
+
+                    savedImageUrl = $"/images/products/{fileName}";
+                }
+
                 var product = new Product
                 {
                     ProductName = dto.ProductName.Trim(),
-                    BrandId = dto.BrandId,
-                    CategoryId = dto.CategoryId,
+                    BrandId = validBrandId,
+                    CategoryId = validCategoryId,
                     BasePrice = dto.BasePrice,
                     SalePrice = dto.SalePrice,
                     MinTempC = dto.MinTempC,
                     MaxTempC = dto.MaxTempC,
                     IsWaterResistant = dto.IsWaterResistant,
-                    LayerType = dto.LayerType,
+                    LayerType = string.IsNullOrWhiteSpace(dto.LayerType) ? "中層" : dto.LayerType.Trim(),
                     Description = dto.Description,
                     Status = string.IsNullOrWhiteSpace(dto.Status) ? "ON_SALE" : dto.Status,
                     CreatedAt = DateTime.Now
                 };
+
                 _db.Products.Add(product);
                 await _db.SaveChangesAsync();
 
@@ -394,14 +417,17 @@ namespace prjMeteoStyle.Controllers
                 {
                     foreach (var v in dto.Variants)
                     {
+                        if (string.IsNullOrWhiteSpace(v.Color) && string.IsNullOrWhiteSpace(v.Size))
+                            continue;
+
                         var variant = new ProductVariant
                         {
                             ProductId = product.ProductId,
                             Sku = string.IsNullOrWhiteSpace(v.SkuCode)
                                 ? $"SKU-{product.ProductId}-{Random.Shared.Next(100, 999)}"
                                 : v.SkuCode.Trim(),
-                            Color = v.Color.Trim(),
-                            Size = v.Size.Trim(),
+                            Color = string.IsNullOrWhiteSpace(v.Color) ? "單一色" : v.Color.Trim(),
+                            Size = string.IsNullOrWhiteSpace(v.Size) ? "F" : v.Size.Trim(),
                             IsActive = true
                         };
                         _db.ProductVariants.Add(variant);
@@ -423,39 +449,109 @@ namespace prjMeteoStyle.Controllers
                 }
 
                 await tx.CommitAsync();
-                return Ok(new { success = true, productId = product.ProductId, message = $"商品「{product.ProductName}」建檔完成！" });
+                return Ok(new
+                {
+                    success = true,
+                    productId = product.ProductId,
+                    imageUrl = savedImageUrl,
+                    message = $"商品「{product.ProductName}」建檔完成！" + (savedImageUrl != null ? "（照片已同步上傳）" : "")
+                });
             }
             catch (Exception ex)
             {
                 await tx.RollbackAsync();
-                return StatusCode(500, new { success = false, message = $"建檔失敗：{ex.Message}" });
+                var realError = ex.InnerException?.Message ?? ex.Message;
+                return StatusCode(500, new { success = false, message = $"建檔失敗：{realError}" });
             }
         }
 
         // =========================================================================
-        // 3. Tab 2：進貨單建立、驗收入庫、庫存水位調整與刪除
+        // 3. Tab 2 & Tab 4：進貨單建立、修改、驗收入庫、庫存水位調整與刪除
         // =========================================================================
         [HttpPost("purchase-orders")]
-        public async Task<IActionResult> CreatePurchaseOrder([FromBody] CreatePurchaseOrderDto dto)
+        public async Task<IActionResult> CreatePurchaseOrder([FromBody] System.Text.Json.JsonElement rawBody)
         {
-            if (dto.Items == null || dto.Items.Count == 0)
-                return BadRequest(new { success = false, message = "進貨單至少需包含一筆商品規格" });
+            var body = UnwrapJsonBody(rawBody);
 
-            long validSupplierId = await _db.Suppliers.AnyAsync(s => s.SupplierId == dto.SupplierId)
-                ? dto.SupplierId
+            // 彈性讀取明細陣列（支援 items / Items / details / Details / purchaseOrderDetails）
+            System.Text.Json.JsonElement itemsArray = default;
+            bool hasItems = false;
+            foreach (var key in new[] { "items", "Items", "details", "Details", "purchaseOrderDetails", "PurchaseOrderDetails" })
+            {
+                if (body.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    body.TryGetProperty(key, out var prop) &&
+                    prop.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    itemsArray = prop;
+                    hasItems = true;
+                    break;
+                }
+            }
+
+            if (!hasItems || itemsArray.GetArrayLength() == 0)
+                return BadRequest(new { success = false, message = "進貨單至少需包含一筆商品規格明細" });
+
+            long reqSupplierId = GetJsonLong(body, 0, "supplierId", "SupplierId");
+            long reqWarehouseId = GetJsonLong(body, 0, "warehouseId", "WarehouseId");
+            long reqEmployeeId = GetJsonLong(body, 0, "employeeId", "EmployeeId");
+
+            long validSupplierId = await _db.Suppliers.AnyAsync(s => s.SupplierId == reqSupplierId)
+                ? reqSupplierId
                 : await _db.Suppliers.Select(s => s.SupplierId).FirstOrDefaultAsync();
 
-            long validWarehouseId = await _db.Warehouses.AnyAsync(w => w.WarehouseId == dto.WarehouseId)
-                ? dto.WarehouseId
+            long validWarehouseId = await _db.Warehouses.AnyAsync(w => w.WarehouseId == reqWarehouseId)
+                ? reqWarehouseId
                 : await _db.Warehouses.Select(w => w.WarehouseId).FirstOrDefaultAsync();
 
-            long validEmployeeId = await _db.Employees.AnyAsync(e => e.EmployeeId == dto.EmployeeId)
-                ? dto.EmployeeId
+            long validEmployeeId = await _db.Employees.AnyAsync(e => e.EmployeeId == reqEmployeeId)
+                ? reqEmployeeId
                 : await _db.Employees.Select(e => e.EmployeeId).FirstOrDefaultAsync();
 
             if (validSupplierId == 0 || validWarehouseId == 0 || validEmployeeId == 0)
-            {
                 return BadRequest(new { success = false, message = "請先在「3. 基礎資料管理」建立至少一筆供應廠商、倉庫與員工資料" });
+
+            // 判斷狀態（相容字串 status 或布林 immediateReceive / isCompleted）
+            string status = GetJsonStr(body, "status", "Status");
+            if (string.IsNullOrWhiteSpace(status))
+            {
+                bool autoReceive = false;
+                foreach (var bKey in new[] { "immediateReceive", "ImmediateReceive", "isCompleted", "IsCompleted", "autoComplete" })
+                {
+                    if (body.TryGetProperty(bKey, out var bProp) && bProp.ValueKind == System.Text.Json.JsonValueKind.True)
+                    {
+                        autoReceive = true;
+                        break;
+                    }
+                }
+                status = autoReceive ? "COMPLETED" : "PENDING";
+            }
+
+            // 解析每一筆明細的 VariantId、Quantity 與 UnitCost（相容 unitCost / unitPrice / price / cost）
+            var parsedDetails = new List<PurchaseOrderDetail>();
+            foreach (var itemEl in itemsArray.EnumerateArray())
+            {
+                long variantId = GetJsonLong(itemEl, 0, "variantId", "VariantId", "skuId", "SkuId");
+                int qty = GetJsonInt(itemEl, 0, "quantity", "Quantity", "qty", "Qty", "count", "Count");
+                TryGetJsonDecimal(itemEl, out decimal unitCost, "unitCost", "UnitCost", "unitPrice", "UnitPrice", "price", "Price", "cost", "Cost");
+
+                if (variantId > 0 && qty > 0)
+                {
+                    parsedDetails.Add(new PurchaseOrderDetail
+                    {
+                        VariantId = variantId,
+                        Quantity = qty,
+                        UnitCost = unitCost
+                    });
+                }
+            }
+
+            if (parsedDetails.Count == 0)
+                return BadRequest(new { success = false, message = "進貨明細的規格或數量無效，請確認已選擇規格且數量大於 0" });
+
+            decimal totalAmount = parsedDetails.Sum(x => x.Quantity * x.UnitCost);
+            if (totalAmount == 0)
+            {
+                TryGetJsonDecimal(body, out totalAmount, "totalAmount", "TotalAmount");
             }
 
             using var tx = await _db.Database.BeginTransactionAsync();
@@ -467,31 +563,26 @@ namespace prjMeteoStyle.Controllers
                     WarehouseId = validWarehouseId,
                     EmployeeId = validEmployeeId,
                     OrderDate = DateTime.Now,
-                    Status = dto.Status,
-                    TotalAmount = dto.Items.Sum(x => x.Quantity * x.UnitCost)
+                    Status = status,
+                    TotalAmount = totalAmount
                 };
                 _db.PurchaseOrders.Add(po);
                 await _db.SaveChangesAsync();
 
-                foreach (var item in dto.Items)
+                foreach (var detail in parsedDetails)
                 {
-                    _db.PurchaseOrderDetails.Add(new PurchaseOrderDetail
-                    {
-                        PoId = po.PoId,
-                        VariantId = item.VariantId,
-                        Quantity = item.Quantity,
-                        UnitCost = item.UnitCost
-                    });
+                    detail.PoId = po.PoId;
+                    _db.PurchaseOrderDetails.Add(detail);
 
-                    if (dto.Status == "COMPLETED" || dto.Status == "RECEIVED")
+                    if (status == "COMPLETED" || status == "RECEIVED")
                     {
-                        await UpsertInventoryAsync(validWarehouseId, item.VariantId, item.Quantity);
+                        await UpsertInventoryAsync(validWarehouseId, detail.VariantId, detail.Quantity);
                     }
                 }
 
                 await _db.SaveChangesAsync();
                 await tx.CommitAsync();
-                return Ok(new { success = true, message = $"進貨單 PO-{po.PoId:D6} 建立成功！" });
+                return Ok(new { success = true, message = $"進貨單 PO-{po.PoId:D6} 建立成功！（總金額 NT$ {totalAmount:N0}）" });
             }
             catch (Exception ex)
             {
@@ -499,6 +590,26 @@ namespace prjMeteoStyle.Controllers
                 var realError = ex.InnerException?.Message ?? ex.Message;
                 return StatusCode(500, new { success = false, message = $"建立失敗：{realError}" });
             }
+        }
+
+        [HttpPut("purchase-orders/{id}")]
+        public async Task<IActionResult> UpdatePurchaseOrder(long id, [FromBody] System.Text.Json.JsonElement rawBody)
+        {
+            var body = UnwrapJsonBody(rawBody);
+            var po = await _db.PurchaseOrders.FindAsync(id);
+            if (po == null) return NotFound(new { success = false, message = "找不到該筆進貨單" });
+
+            long supplierId = GetJsonLong(body, po.SupplierId, "supplierId", "SupplierId");
+            if (supplierId > 0) po.SupplierId = supplierId;
+
+            long warehouseId = GetJsonLong(body, po.WarehouseId, "warehouseId", "WarehouseId");
+            if (warehouseId > 0) po.WarehouseId = warehouseId;
+
+            if (TryGetJsonDecimal(body, out var totalAmount, "totalAmount", "TotalAmount"))
+                po.TotalAmount = totalAmount;
+
+            await _db.SaveChangesAsync();
+            return Ok(new { success = true, message = $"進貨單 PO-{po.PoId:D6} 已更新！" });
         }
 
         [HttpPut("purchase-orders/{id}/complete")]
