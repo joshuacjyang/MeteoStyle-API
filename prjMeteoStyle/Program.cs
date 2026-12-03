@@ -1,10 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.Cookies;
-using Microsoft.AspNetCore.Identity;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using prjMeteoStyle.Data;
-using prjMeteoStyle.Models;
 using prjMeteoStyle.Services.Brands;
 var builder = WebApplication.CreateBuilder(args);
 
@@ -39,7 +37,6 @@ builder.Services.AddControllers()
 builder.Services.AddHttpClient();
 builder.Services.AddOpenApi();
 
-builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>
     {

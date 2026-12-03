@@ -4,7 +4,6 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Identity;
 //檢查手機號碼等文字格式
 using System.Text.RegularExpressions;
 //使用 Controller、Ok、NotFound 等功能
@@ -30,12 +29,9 @@ namespace prjMeteoStyle.Controllers;
 [Route("api/members")]
 //只允許在開發環境使用
 [DevelopmentOnly]
-public sealed class MembersController(
-    MeteoStyleContext context,
-    IPasswordHasher<User> passwordHasher) : ControllerBase
+public sealed class MembersController(MeteoStyleContext context) : ControllerBase
 {
-    // 辨認前一版已經存入的密碼格式，讓這些會員仍可登入。
-    private const string PreviousHashPrefix = "MeteoStyle | ASP.NET Core Identity PasswordHasher v1:";
+    private const string DemoPasswordPlaceholder = "DEMO_ONLY_NOT_A_LOGIN_HASH";
 
     //白話：打造一張「私人、共用、而且護貝不能亂改」卡片，名字叫 MemberProjection，裡面有挑選要給前端的會員資料，
     //Func：輸入：User，輸出：MemberResponse，包一層 Expression 把裡面的步驟翻譯成「資料庫的語言（SQL）」
@@ -284,14 +280,13 @@ public sealed class MembersController(
         return long.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out id);
     }
 
-    private bool PasswordMatches(User user, string password)
+    private static bool PasswordMatches(User user, string password)
     {
         var storedPassword = user.PasswordHash;
-        // 前一版已存成雜湊的密碼仍然可以驗證。
-        if (storedPassword.Length > 128 && storedPassword.StartsWith(PreviousHashPrefix, StringComparison.Ordinal))
+        // 資料表裡的示範標記代表這筆資料沒有可用的密碼。
+        if (string.Equals(storedPassword, DemoPasswordPlaceholder, StringComparison.Ordinal))
         {
-            var previousHash = storedPassword[PreviousHashPrefix.Length..];
-            return passwordHasher.VerifyHashedPassword(user, previousHash, password) != PasswordVerificationResult.Failed;
+            return false;
         }
 
         // 直接比對密碼，區分大小寫。
