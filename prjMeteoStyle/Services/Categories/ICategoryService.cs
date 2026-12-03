@@ -11,6 +11,7 @@ namespace prjMeteoStyle.Services.Categories
         Task<CategoryDto?> GetByIdAsync(long id);
         Task<ServiceResponse<CategoryDto>> CreateAsync(CategoryCreateDto dto);
         Task<ServiceResponse<CategoryDto>> UpdateAsync(long id, CategoryUpdateDto dto);
-       
+        Task<ServiceResponse<CategoryDto>> DeleteAsync(long id);
+
     }
 }

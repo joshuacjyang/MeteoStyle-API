@@ -59,5 +59,16 @@ namespace prjMeteoStyle.Controllers
             
             return NoContent();
         }
+
+        [HttpDelete("{id}")]
+        public async Task<IActionResult> DeleteCategory(long id)
+        {
+            var response = await _categoryService.DeleteAsync(id);
+
+            if (response.Result == ServiceResult.NotFound) return NotFound(response.Message);
+            if (response.Result == ServiceResult.Conflict) return Conflict(response.Message);
+
+            return NoContent();
+        }
     }
 }

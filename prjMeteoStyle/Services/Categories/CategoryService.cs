@@ -205,7 +205,47 @@ namespace prjMeteoStyle.Services.Categories
                     CategoryCode = category.CategoryCode
                 }
             };
+        }
+        public async Task<ServiceResponse<CategoryDto>> DeleteAsync(long id)
+        {
+            var category = await _context.Categories.FindAsync(id);
 
+            if (category == null)
+            {
+                return new ServiceResponse<CategoryDto>
+                {
+                    Result = ServiceResult.NotFound,
+                    Message = "分類不存在"
+                };
+            }
+
+           var hasChildren = await _context.Categories.AnyAsync(c => c.ParentCategoryId == id);
+            if (hasChildren) 
+            {
+                return new ServiceResponse<CategoryDto>
+                {
+                    Result = ServiceResult.Conflict,
+                    Message = "此分類底下有子分類，不能刪除"
+                };
+            }
+
+                var hasproduct = await _context.Products.AnyAsync(p =>p.CategoryId == id);
+            if (hasproduct)
+            {
+                return new ServiceResponse<CategoryDto>
+                {
+                    Result = ServiceResult.Conflict,
+                    Message = "此分類底下有產品，不能刪除"
+                };
+            }
+            _context.Categories.Remove(category);
+
+            await _context.SaveChangesAsync();
+            return new ServiceResponse<CategoryDto>
+            {
+                Result = ServiceResult.Success,
+                
+            };
         }
     }
 }
