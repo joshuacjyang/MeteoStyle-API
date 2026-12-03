@@ -13,13 +13,26 @@ namespace prjMeteoStyle.Controllers
     {
         private readonly IProductService _productservice;
         public ProductsController(IProductService productservice)
-         { _productservice = productservice; }
+        { _productservice = productservice; }
 
         [HttpGet]
-        public async Task<IActionResult> GetProducts() 
+        public async Task<IActionResult> GetProducts()
         {
             var products = await _productservice.GetAllProductsAsync();
             return Ok(products);
         }
+        [HttpGet("{id}")]
+
+        public async Task<IActionResult>GetProduct(long id) 
+        {
+            var product = await _productservice.GetProductByIdAsync(id);
+            if (product==null)
+            {
+                return NotFound();
+            }
+            return Ok(product);
+        }
+
     }
+
 }
