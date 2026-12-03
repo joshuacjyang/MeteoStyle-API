@@ -1,9 +1,11 @@
+
 using Microsoft.EntityFrameworkCore;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using prjMeteoStyle.Data;
 using prjMeteoStyle.Services.Brands;
 using prjMeteoStyle.Services.Categories;
+using prjMeteoStyle.Services.Products;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 var builder = WebApplication.CreateBuilder(args);
 
 // ================================
@@ -24,6 +26,7 @@ builder.Services.AddDbContext<MeteoStyleContext>(options =>
     options.UseSqlServer(connectionString));
 builder.Services.AddScoped<IBrandService, BrandService>();
 builder.Services.AddScoped<ICategoryService, CategoryService>();
+builder.Services.AddScoped<IProductService, ProductService>();
 
 // ================================
 // 3. 註冊 Controller（含循環參考忽略）、HttpClient 與 OpenAPI

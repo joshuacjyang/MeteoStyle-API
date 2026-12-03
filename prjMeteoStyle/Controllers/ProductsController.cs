@@ -1,0 +1,25 @@
+﻿using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using prjMeteoStyle.Data;
+using prjMeteoStyle.Services.Products;
+
+namespace prjMeteoStyle.Controllers
+{
+    [Route("api/[controller]")]
+    [ApiController]
+
+
+    public class ProductsController : ControllerBase
+    {
+        private readonly IProductService _productservice;
+        public ProductsController(IProductService productservice)
+         { _productservice = productservice; }
+
+        [HttpGet]
+        public async Task<IActionResult> GetProducts() 
+        {
+            var products = await _productservice.GetAllProductsAsync();
+            return Ok(products);
+        }
+    }
+}
