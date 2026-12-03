@@ -288,7 +288,6 @@ namespace prjMeteoStyle.Controllers
                 var chatUri = new UriBuilder("https", "openrouter.ai", 443, "/api/v1/chat/completions").Uri;
                 string dataUrl = $"data:{mimeType};base64,{base64Image}";
 
-                // OpenRouter 免費多模態視覺模型清單（依序自動備援）
                 var freeVisionModels = new[]
                 {
                     "google/gemma-3-27b-it:free",
@@ -337,7 +336,6 @@ namespace prjMeteoStyle.Controllers
                     if (res.IsSuccessStatusCode)
                         break;
 
-                    // 若遇到 401 金鑰無效或 402 額度不足則直接中斷；其餘（429 忙碌 / 404 模型異動）自動換下一個模型
                     if (res.StatusCode == System.Net.HttpStatusCode.Unauthorized ||
                         res.StatusCode == System.Net.HttpStatusCode.PaymentRequired)
                         break;
@@ -369,6 +367,7 @@ namespace prjMeteoStyle.Controllers
                 return StatusCode(500, new { success = false, message = $"AI 掃描解析例外 [{keyHint}]：{ex.Message}" });
             }
         }
+
         // =========================================================================
         // 2. Tab 1：建立商品主檔 (SPU) + 規格 (SKU) 與商品照片實體存檔 (POST: /api/backend/products)
         // =========================================================================
@@ -416,6 +415,11 @@ namespace prjMeteoStyle.Controllers
                     savedImageUrl = $"/images/products/{fileName}";
                 }
 
+                // 自動將中文「內搭/中層/外搭」或英文別名標準化為資料庫 CHECK 約束允許的值
+                string rawLayer = !string.IsNullOrWhiteSpace(dto.LayerType)
+                    ? dto.LayerType
+                    : (Request.Form["layerLevel"].FirstOrDefault() ?? "MID");
+
                 var product = new Product
                 {
                     ProductName = dto.ProductName.Trim(),
@@ -426,9 +430,9 @@ namespace prjMeteoStyle.Controllers
                     MinTempC = dto.MinTempC,
                     MaxTempC = dto.MaxTempC,
                     IsWaterResistant = dto.IsWaterResistant,
-                    LayerType = string.IsNullOrWhiteSpace(dto.LayerType) ? "中層" : dto.LayerType.Trim(),
+                    LayerType = NormalizeLayerType(rawLayer),
                     Description = dto.Description,
-                    Status = string.IsNullOrWhiteSpace(dto.Status) ? "ON_SALE" : dto.Status,
+                    Status = string.IsNullOrWhiteSpace(dto.Status) ? "ON_SALE" : dto.Status.Trim(),
                     CreatedAt = DateTime.Now
                 };
 
@@ -498,7 +502,6 @@ namespace prjMeteoStyle.Controllers
         {
             var body = UnwrapJsonBody(rawBody);
 
-            // 彈性讀取明細陣列（支援 items / Items / details / Details / purchaseOrderDetails）
             System.Text.Json.JsonElement itemsArray = default;
             bool hasItems = false;
             foreach (var key in new[] { "items", "Items", "details", "Details", "purchaseOrderDetails", "PurchaseOrderDetails" })
@@ -535,7 +538,6 @@ namespace prjMeteoStyle.Controllers
             if (validSupplierId == 0 || validWarehouseId == 0 || validEmployeeId == 0)
                 return BadRequest(new { success = false, message = "請先在「3. 基礎資料管理」建立至少一筆供應廠商、倉庫與員工資料" });
 
-            // 判斷狀態（相容字串 status 或布林 immediateReceive / isCompleted）
             string status = GetJsonStr(body, "status", "Status");
             if (string.IsNullOrWhiteSpace(status))
             {
@@ -551,7 +553,6 @@ namespace prjMeteoStyle.Controllers
                 status = autoReceive ? "COMPLETED" : "PENDING";
             }
 
-            // 解析每一筆明細的 VariantId、Quantity 與 UnitCost（相容 unitCost / unitPrice / price / cost）
             var parsedDetails = new List<PurchaseOrderDetail>();
             foreach (var itemEl in itemsArray.EnumerateArray())
             {
@@ -968,6 +969,9 @@ namespace prjMeteoStyle.Controllers
             if (TryGetJsonDecimal(body, out var salePrice, "salePrice", "SalePrice"))
                 p.SalePrice = salePrice > 0 ? salePrice : null;
 
+            if (TryGetJsonStr(body, out var layer, "layerType", "LayerType", "layerLevel", "LayerLevel") && !string.IsNullOrWhiteSpace(layer))
+                p.LayerType = NormalizeLayerType(layer);
+
             if (TryGetJsonStr(body, out var status, "status", "Status") && !string.IsNullOrWhiteSpace(status))
                 p.Status = status;
 
@@ -1096,7 +1100,7 @@ namespace prjMeteoStyle.Controllers
         }
 
         // =========================================================================
-        // 私有輔助方法：庫存累加、角色標準化與 JSON 彈性解析
+        // 私有輔助方法：庫存累加、穿搭層次與角色標準化、JSON 彈性解析
         // =========================================================================
         private async Task UpsertInventoryAsync(long warehouseId, long variantId, int addQty)
         {
@@ -1119,6 +1123,19 @@ namespace prjMeteoStyle.Controllers
                 inv.StockQuantity += addQty;
                 inv.LastUpdated = DateTime.Now;
             }
+        }
+
+        private static string NormalizeLayerType(string? rawLayer)
+        {
+            if (string.IsNullOrWhiteSpace(rawLayer)) return "MID";
+
+            return rawLayer.Trim().ToUpperInvariant() switch
+            {
+                "內搭" or "內層" or "打底" or "INNER" or "BASE" => "INNER",
+                "中層" or "保暖層" or "MID" or "MIDDLE" => "MID",
+                "外搭" or "外層" or "外套" or "OUTER" or "SHELL" => "OUTER",
+                _ => "MID"
+            };
         }
 
         private static string NormalizeEmployeeRole(string? rawRole)
