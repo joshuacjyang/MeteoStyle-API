@@ -232,7 +232,7 @@ namespace prjMeteoStyle.Controllers
         }
 
         // =========================================================================
-        // 1. Tab 1：紙本規格單 AI 掃描辨識 - Groq Cloud 視覺辨識 (POST: /api/backend/ocr-scan)
+        // 1. Tab 1：紙本規格單 AI 掃描辨識 - OpenRouter 免費多模態視覺辨識（含自動備援）
         // =========================================================================
         [HttpPost("ocr-scan")]
         public async Task<IActionResult> ScanProductSpecSheet()
@@ -285,41 +285,67 @@ namespace prjMeteoStyle.Controllers
 
             try
             {
-                var uriBuilder = new UriBuilder("https", "api.groq.com", 443, "/openai/v1/chat/completions");
+                var chatUri = new UriBuilder("https", "openrouter.ai", 443, "/api/v1/chat/completions").Uri;
                 string dataUrl = $"data:{mimeType};base64,{base64Image}";
 
-                var groqBody = new
+                // OpenRouter 免費多模態視覺模型清單（依序自動備援）
+                var freeVisionModels = new[]
                 {
-                    model = "meta-llama/llama-4-scout-17b-16e-instruct",
-                    temperature = 0.1,
-                    response_format = new { type = "json_object" },
-                    messages = new object[]
+                    "google/gemma-3-27b-it:free",
+                    "qwen/qwen2.5-vl-72b-instruct:free",
+                    "meta-llama/llama-4-scout:free",
+                    "mistralai/mistral-small-3.1-24b-instruct:free",
+                    "openrouter/free"
+                };
+
+                HttpResponseMessage? res = null;
+                string resStr = string.Empty;
+
+                foreach (var modelName in freeVisionModels)
+                {
+                    var reqBody = new
                     {
-                        new
+                        model = modelName,
+                        temperature = 0.1,
+                        messages = new object[]
                         {
-                            role = "user",
-                            content = new object[]
+                            new
                             {
-                                new { type = "text", text = promptText },
-                                new { type = "image_url", image_url = new { url = dataUrl } }
+                                role = "user",
+                                content = new object[]
+                                {
+                                    new { type = "text", text = promptText },
+                                    new { type = "image_url", image_url = new { url = dataUrl } }
+                                }
                             }
                         }
-                    }
-                };
+                    };
 
-                string jsonPayload = JsonSerializer.Serialize(groqBody);
-                using var req = new HttpRequestMessage(HttpMethod.Post, uriBuilder.Uri)
-                {
-                    Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json")
-                };
-                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-                req.Headers.Accept.ParseAdd("application/json");
+                    string jsonPayload = JsonSerializer.Serialize(reqBody);
+                    using var req = new HttpRequestMessage(HttpMethod.Post, chatUri)
+                    {
+                        Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json")
+                    };
+                    req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                    req.Headers.Add("HTTP-Referer", "http://localhost:5183");
+                    req.Headers.Add("X-Title", "MeteoStyle Admin");
+                    req.Headers.Accept.ParseAdd("application/json");
 
-                var res = await client.SendAsync(req);
-                var resStr = await res.Content.ReadAsStringAsync();
+                    res = await client.SendAsync(req);
+                    resStr = await res.Content.ReadAsStringAsync();
 
-                if (!res.IsSuccessStatusCode)
-                    return StatusCode((int)res.StatusCode, new { success = false, message = $"Groq API 呼叫失敗 ({res.StatusCode}) [{keyHint}]：{resStr}" });
+                    if (res.IsSuccessStatusCode)
+                        break;
+
+                    // 若遇到 401 金鑰無效或 402 額度不足則直接中斷；其餘（429 忙碌 / 404 模型異動）自動換下一個模型
+                    if (res.StatusCode == System.Net.HttpStatusCode.Unauthorized ||
+                        res.StatusCode == System.Net.HttpStatusCode.PaymentRequired)
+                        break;
+                }
+
+                if (res == null || !res.IsSuccessStatusCode)
+                    return StatusCode((int)(res?.StatusCode ?? System.Net.HttpStatusCode.BadRequest),
+                        new { success = false, message = $"OpenRouter API 呼叫失敗 ({res?.StatusCode}) [{keyHint}]：{resStr}" });
 
                 using var doc = JsonDocument.Parse(resStr);
                 var rawContent = doc.RootElement
@@ -343,7 +369,6 @@ namespace prjMeteoStyle.Controllers
                 return StatusCode(500, new { success = false, message = $"AI 掃描解析例外 [{keyHint}]：{ex.Message}" });
             }
         }
-
         // =========================================================================
         // 2. Tab 1：建立商品主檔 (SPU) + 規格 (SKU) 與商品照片實體存檔 (POST: /api/backend/products)
         // =========================================================================
