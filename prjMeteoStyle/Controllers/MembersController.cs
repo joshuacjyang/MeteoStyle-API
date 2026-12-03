@@ -1,23 +1,50 @@
+//建立 LINQ 表達式，例如會員資料的轉換規則
 using System.Linq.Expressions;
+//檢查手機號碼等文字格式
 using System.Text.RegularExpressions;
+//使用 Controller、Ok、NotFound 等功能
 using Microsoft.AspNetCore.Mvc;
+//在 API 執行前後進行額外檢查
 using Microsoft.AspNetCore.Mvc.Filters;
+//處理 SQL Server 相關錯誤
 using Microsoft.Data.SqlClient;
+//查詢、新增、修改及刪除資料庫資料
 using Microsoft.EntityFrameworkCore;
+//使用專案的 MeteoStyleContext
 using prjMeteoStyle.Data;
+//使用會員專用的資料傳輸物件
 using prjMeteoStyle.DTOs.Members;
+//使用 User 等資料庫模型
 using prjMeteoStyle.Models;
 
 namespace prjMeteoStyle.Controllers;
 
+//告訴系統這是 Web API
 [ApiController]
+//設定 API 網址，這個 Controller 的基本網址為：/api/members(注意後面沒有斜線)
 [Route("api/members")]
+//只允許在開發環境使用
 [DevelopmentOnly]
 public sealed class MembersController(MeteoStyleContext context) : ControllerBase
 {
-    private static readonly Expression<Func<User, MemberResponse>> MemberProjection = user =>
-        new MemberResponse(user.UserId, user.DisplayName, user.Email, user.Phone ?? "",
-            user.Gender ?? "unsaid", user.AvatarUrl, DateTime.SpecifyKind(user.CreatedAt, DateTimeKind.Utc));
+    //白話：打造一張「私人、共用、而且護貝不能亂改」卡片，名字叫 MemberProjection，裡面有挑選要給前端的會員資料，
+    //Func：輸入：User，輸出：MemberResponse，包一層 Expression 把裡面的步驟翻譯成「資料庫的語言（SQL）」
+    private static readonly Expression<Func<User, MemberResponse>> 
+        MemberProjection = user =>
+
+        new MemberResponse(
+            user.UserId, 
+            user.DisplayName, 
+            user.Email,
+            //??：檢查是不是空的，如果是空的就給預設值(" "內的東西)
+            user.Phone ?? "",
+            user.Gender ?? "unsaid", 
+            user.AvatarUrl, 
+            DateTime.SpecifyKind(
+                user.CreatedAt, 
+                DateTimeKind.Utc
+            )
+        );
 
     private static readonly Func<User, MemberResponse> ToMemberResponse = MemberProjection.Compile();
 
@@ -133,6 +160,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         return NotFound(new { error = new { code = "NOT_FOUND", message = "找不到會員" } });
     }
 }
+
 
 [AttributeUsage(AttributeTargets.Class)]
 internal sealed class DevelopmentOnlyAttribute : Attribute, IResourceFilter
