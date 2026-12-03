@@ -1,5 +1,10 @@
 //建立 LINQ 表達式，例如會員資料的轉換規則
 using System.Linq.Expressions;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
 //檢查手機號碼等文字格式
 using System.Text.RegularExpressions;
 //使用 Controller、Ok、NotFound 等功能
@@ -25,8 +30,13 @@ namespace prjMeteoStyle.Controllers;
 [Route("api/members")]
 //只允許在開發環境使用
 [DevelopmentOnly]
-public sealed class MembersController(MeteoStyleContext context) : ControllerBase
+public sealed class MembersController(
+    MeteoStyleContext context,
+    IPasswordHasher<User> passwordHasher) : ControllerBase
 {
+    // 辨認前一版已經存入的密碼格式，讓這些會員仍可登入。
+    private const string PreviousHashPrefix = "MeteoStyle | ASP.NET Core Identity PasswordHasher v1:";
+
     //白話：打造一張「私人、共用、而且護貝不能亂改」卡片，名字叫 MemberProjection，裡面有挑選要給前端的會員資料，
     //Func：輸入：User，輸出：MemberResponse，包一層 Expression 把裡面的步驟翻譯成「資料庫的語言（SQL）」
     private static readonly Expression<Func<User, MemberResponse>> 
@@ -47,6 +57,80 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         );
 
     private static readonly Func<User, MemberResponse> ToMemberResponse = MemberProjection.Compile();
+
+    [HttpPost("login")]   //POST /api/members/login
+    //要求瀏覽器和中間的快取服務不要存下這次回應，因為回應含有會員資料。
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<MemberResponse>> Login(LoginMemberRequest request, CancellationToken cancellationToken)
+    {
+        var email = request.Email.Trim().ToLowerInvariant();
+        var user = await context.Users
+            .SingleOrDefaultAsync(user => user.Email == email && user.Status == "ACTIVE", cancellationToken);
+
+        if (user is null)
+        {
+            return InvalidLogin();
+        }
+
+        var storedPassword = user.PasswordHash;
+        // 比對資料庫存的密碼和登入表單輸入的密碼，區分大小寫
+        // 完全相同時回傳 true，否則回傳 false。
+        var passwordMatches = string.Equals(storedPassword, request.Password, StringComparison.Ordinal);
+        if (storedPassword.Length > 128 && storedPassword.StartsWith(PreviousHashPrefix, StringComparison.Ordinal))
+        {
+            var previousHash = storedPassword[PreviousHashPrefix.Length..];
+            passwordMatches = passwordHasher.VerifyHashedPassword(user, previousHash, request.Password)
+                != PasswordVerificationResult.Failed;
+        }
+
+        if (!passwordMatches)
+        {
+            return InvalidLogin();
+        }
+
+        // Cookie 記住會員編號，下一次請求就能知道是哪位會員。
+        var identity = new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, user.UserId.ToString())],
+            CookieAuthenticationDefaults.AuthenticationScheme);
+
+        await HttpContext.SignInAsync(
+            new ClaimsPrincipal(identity),
+            new AuthenticationProperties { IsPersistent = request.Remember });
+
+        return Ok(ToMemberResponse(user));
+    }
+
+    [Authorize]
+    [HttpGet("me")]    // GET /api/members/me
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<MemberResponse>> GetMe(CancellationToken cancellationToken)
+    {
+        if (!long.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id))
+        {
+            return Unauthorized();
+        }
+
+        var member = await context.Users
+            .AsNoTracking()
+            .Where(user => user.UserId == id && user.Status == "ACTIVE")
+            .Select(MemberProjection)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return member is null ? Unauthorized() : Ok(member);
+    }
+
+    [Authorize]
+    [HttpPost("logout")]
+    public async Task<IActionResult> Logout()
+    {
+        await HttpContext.SignOutAsync();
+        return NoContent();
+    }
+
+    private UnauthorizedObjectResult InvalidLogin()
+    {
+        return Unauthorized(new { error = new { code = "INVALID_LOGIN", message = "電子郵件或密碼不正確" } });
+    }
 
     [HttpGet]
     public async Task<ActionResult<List<MemberResponse>>> GetAll(CancellationToken cancellationToken)

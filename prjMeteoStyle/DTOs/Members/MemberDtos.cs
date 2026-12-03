@@ -3,6 +3,20 @@ using System.ComponentModel.DataAnnotations;
 
 namespace prjMeteoStyle.DTOs.Members;
 
+// Vue 登入表單送來的 JSON 欄位
+public sealed class LoginMemberRequest
+{
+    [Required(ErrorMessage = "請填電子郵件")]
+    [StringLength(254)]
+    public string Email { get; init; } = "";
+
+    [Required(ErrorMessage = "請填密碼")]
+    [StringLength(128)]
+    public string Password { get; init; } = "";
+
+    public bool Remember { get; init; }
+}
+
 // 定義新增會員需要填寫的資料及檢查規則
 public sealed class CreateMemberRequest
 {
