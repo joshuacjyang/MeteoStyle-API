@@ -45,8 +45,27 @@ public sealed class UpdateMemberRequest
     [StringLength(20, ErrorMessage = "手機號碼最多 20 個字元")]
     public string? Phone { get; init; }
 
-    [RegularExpression("female|male|other|unsaid", ErrorMessage = "性別選項不正確")]
+    // (?i:...) 讓大小寫皆可通過檢查，寫入資料庫時統一轉成大寫。
+    [RegularExpression("(?i:female|male|other|unsaid)", ErrorMessage = "性別選項不正確")]
     public string? Gender { get; init; }
+}
+
+// 接收更改密碼表單送來的三個欄位。
+public sealed class ChangeMemberPasswordRequest
+{
+    [Required(ErrorMessage = "請填目前的密碼")]
+    [StringLength(128, ErrorMessage = "密碼最多 128 碼")]
+    public string Current { get; init; } = "";
+
+    // 新密碼長度與註冊相同，並且至少各有一個英文字母和數字。
+    [Required(ErrorMessage = "請填新密碼")]
+    [StringLength(128, MinimumLength = 8, ErrorMessage = "密碼長度需為 8 到 128 碼")]
+    [RegularExpression(@"(?s)(?=.*[a-zA-Z])(?=.*[0-9]).+", ErrorMessage = "密碼要有英文與數字")]
+    public string Next { get; init; } = "";
+
+    [Required(ErrorMessage = "請再輸入一次新密碼")]
+    [Compare(nameof(Next), ErrorMessage = "兩次輸入的密碼不一樣")] // 伺服器也會比對兩次輸入。
+    public string Confirm { get; init; } = "";
 }
 
 // 定義後端要回傳給前端的會員資料

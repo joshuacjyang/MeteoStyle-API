@@ -72,18 +72,8 @@ public sealed class MembersController(
             return InvalidLogin();
         }
 
-        var storedPassword = user.PasswordHash;
-        // 比對資料庫存的密碼和登入表單輸入的密碼，區分大小寫
-        // 完全相同時回傳 true，否則回傳 false。
-        var passwordMatches = string.Equals(storedPassword, request.Password, StringComparison.Ordinal);
-        if (storedPassword.Length > 128 && storedPassword.StartsWith(PreviousHashPrefix, StringComparison.Ordinal))
-        {
-            var previousHash = storedPassword[PreviousHashPrefix.Length..];
-            passwordMatches = passwordHasher.VerifyHashedPassword(user, previousHash, request.Password)
-                != PasswordVerificationResult.Failed;
-        }
-
-        if (!passwordMatches)
+        // 登入和更改密碼共用相同的比對規則。
+        if (!PasswordMatches(user, request.Password))
         {
             return InvalidLogin();
         }
@@ -105,7 +95,7 @@ public sealed class MembersController(
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<MemberResponse>> GetMe(CancellationToken cancellationToken)
     {
-        if (!long.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id))
+        if (!TryGetCurrentMemberId(out var id))
         {
             return Unauthorized();
         }
@@ -119,8 +109,70 @@ public sealed class MembersController(
         return member is null ? Unauthorized() : Ok(member);
     }
 
+    // PUT /api/members/me：用登入身分找出自己的會員編號，再儲存基本資料。
     [Authorize]
-    [HttpPost("logout")]
+    [HttpPut("me")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<MemberResponse>> UpdateMe(UpdateMemberRequest request, CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentMemberId(out var id))
+        {
+            return Unauthorized();
+        }
+
+        // 會員自行儲存時，只有啟用中的帳號才可以更新。
+        return await UpdateProfile(id, request, cancellationToken, onlyActiveMember: true);
+    }
+
+    // PUT /api/members/me/password：後端先檢查新密碼格式及確認欄位，再比對目前密碼。
+    [Authorize]
+    [HttpPut("me/password")]
+    public async Task<IActionResult> ChangeMyPassword(ChangeMemberPasswordRequest request, CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentMemberId(out var id))
+        {
+            return Unauthorized();
+        }
+
+        // 同一個查詢條件用於讀取與更新，確保只處理目前登入且啟用中的會員。
+        var activeMember = context.Users.Where(user => user.UserId == id && user.Status == "ACTIVE");
+        var user = await activeMember.AsNoTracking().SingleOrDefaultAsync(cancellationToken);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        // 回傳 current 欄位的錯誤，讓 Vue 把訊息顯示在「目前的密碼」旁邊。
+        if (!PasswordMatches(user, request.Current))
+        {
+            return BadRequest(new
+            {
+                error = new { code = "INVALID_CREDENTIALS", message = "目前的密碼不對", field = "current" }
+            });
+        }
+
+        // 寫入時再確認舊密碼仍相同，避免同時更改密碼時蓋掉先完成的更新。
+        var previousPassword = user.PasswordHash;
+        // SQL 逐字區分大小寫，再比對位元組長度，避免尾端空白被當成相同。
+        var previousPasswordBytes = previousPassword.Length * sizeof(char);
+        var updated = await activeMember
+            .Where(member => EF.Functions.Collate(member.PasswordHash, "Latin1_General_BIN2") == previousPassword
+                && EF.Functions.DataLength(member.PasswordHash) == previousPasswordBytes)
+            .ExecuteUpdateAsync(
+                updates => updates.SetProperty(member => member.PasswordHash, request.Next),
+                cancellationToken);
+
+        // 查詢條件沒有命中時，這次沒有寫入密碼，請會員重新確認。
+        if (updated == 0)
+        {
+            return Conflict(new { error = new { code = "PASSWORD_CHANGED", message = "資料已變更，請重新確認目前的密碼" } });
+        }
+
+        return NoContent(); // HTTP 204 表示更新成功，沒有資料需要回傳。
+    }
+
+    [Authorize]
+    [HttpPost("logout")]  //POST /api/members/logout
     public async Task<IActionResult> Logout()
     {
         await HttpContext.SignOutAsync();
@@ -132,7 +184,7 @@ public sealed class MembersController(
         return Unauthorized(new { error = new { code = "INVALID_LOGIN", message = "電子郵件或密碼不正確" } });
     }
 
-    [HttpGet]
+    [HttpGet]  // GET /api/members
     public async Task<ActionResult<List<MemberResponse>>> GetAll(CancellationToken cancellationToken)
     {
         return await context.Users
@@ -142,7 +194,7 @@ public sealed class MembersController(
             .ToListAsync(cancellationToken);
     }
 
-    [HttpGet("{id:long}")]
+    [HttpGet("{id:long}")] //GET/api/members/{id}
     public async Task<ActionResult<MemberResponse>> GetById(long id, CancellationToken cancellationToken)
     {
         var member = await context.Users
@@ -154,7 +206,7 @@ public sealed class MembersController(
         return member is null ? MemberNotFound() : Ok(member);
     }
 
-    [HttpPost]
+    [HttpPost] //POST/api/members
     public async Task<ActionResult<MemberResponse>> Create(CreateMemberRequest request, CancellationToken cancellationToken)
     {
         var user = new User
@@ -179,9 +231,18 @@ public sealed class MembersController(
         return CreatedAtAction(nameof(GetById), new { id = user.UserId }, ToMemberResponse(user));
     }
 
-    [HttpPut("{id:long}")]
+    [HttpPut("{id:long}")]  //PUT/api/members/{id}
     public async Task<ActionResult<MemberResponse>> Update(long id, UpdateMemberRequest request, CancellationToken cancellationToken)
     {
+        // 後台仍可以依指定編號編輯會員，沿用相同的欄位檢查和儲存流程。
+        return await UpdateProfile(id, request, cancellationToken, onlyActiveMember: false);
+    }
+
+    // 會員中心和原本的會員管理共用這段，讓兩邊使用同一套資料格式。
+    private async Task<ActionResult<MemberResponse>> UpdateProfile(
+        long id, UpdateMemberRequest request, CancellationToken cancellationToken, bool onlyActiveMember)
+    {
+        // 手機可留空。有填寫時先去掉空白和連字號，再檢查手機格式。
         var phone = Regex.Replace(request.Phone ?? "", @"[\s-]", "");
         if (phone.Length > 0 && !Regex.IsMatch(phone, @"\A09[0-9]{8}\z"))
         {
@@ -191,15 +252,18 @@ public sealed class MembersController(
             });
         }
 
-        var user = await context.Users.SingleOrDefaultAsync(user => user.UserId == id, cancellationToken);
+        var user = await context.Users.SingleOrDefaultAsync(
+            user => user.UserId == id && (!onlyActiveMember || user.Status == "ACTIVE"), cancellationToken);
         if (user is null)
         {
-            return MemberNotFound();
+            return onlyActiveMember ? Unauthorized() : MemberNotFound();
         }
 
         user.DisplayName = request.Name.Trim();
         user.Phone = phone.Length == 0 ? null : phone;
-        user.Gender = request.Gender is null or "" or "unsaid" ? null : request.Gender;
+        // SQL Server 使用大寫的性別代碼，空白或未填寫則存成 NULL。
+        var gender = request.Gender?.ToUpperInvariant();
+        user.Gender = gender is null or "" or "UNSAID" ? null : gender;
 
         try
         {
@@ -207,13 +271,34 @@ public sealed class MembersController(
         }
         catch (DbUpdateConcurrencyException)
         {
-            return MemberNotFound();
+            // 若資料在查詢後被刪除，依會員中心或後台的操作回傳對應錯誤。
+            return onlyActiveMember ? Unauthorized() : MemberNotFound();
         }
 
         return Ok(ToMemberResponse(user));
     }
 
-    [HttpDelete("{id:long}")]
+    // 從 Cookie 驗證後的身分取出會員編號，再把字串轉回資料庫使用的 long。
+    private bool TryGetCurrentMemberId(out long id)
+    {
+        return long.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out id);
+    }
+
+    private bool PasswordMatches(User user, string password)
+    {
+        var storedPassword = user.PasswordHash;
+        // 前一版已存成雜湊的密碼仍然可以驗證。
+        if (storedPassword.Length > 128 && storedPassword.StartsWith(PreviousHashPrefix, StringComparison.Ordinal))
+        {
+            var previousHash = storedPassword[PreviousHashPrefix.Length..];
+            return passwordHasher.VerifyHashedPassword(user, previousHash, password) != PasswordVerificationResult.Failed;
+        }
+
+        // 直接比對密碼，區分大小寫。
+        return string.Equals(storedPassword, password, StringComparison.Ordinal);
+    }
+
+    [HttpDelete("{id:long}")]  //DELETE/api/members/{id}
     public async Task<IActionResult> Delete(long id, CancellationToken cancellationToken)
     {
         var user = await context.Users.SingleOrDefaultAsync(user => user.UserId == id, cancellationToken);
