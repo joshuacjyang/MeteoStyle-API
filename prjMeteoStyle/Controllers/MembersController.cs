@@ -44,8 +44,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     }
 
     [HttpPost]
-    public async Task<ActionResult<MemberResponse>> Create(
-        CreateMemberRequest request, CancellationToken cancellationToken)
+    public async Task<ActionResult<MemberResponse>> Create(CreateMemberRequest request, CancellationToken cancellationToken)
     {
         var user = new User
         {
@@ -70,8 +69,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     }
 
     [HttpPut("{id:long}")]
-    public async Task<ActionResult<MemberResponse>> Update(
-        long id, UpdateMemberRequest request, CancellationToken cancellationToken)
+    public async Task<ActionResult<MemberResponse>> Update(long id, UpdateMemberRequest request, CancellationToken cancellationToken)
     {
         var phone = Regex.Replace(request.Phone ?? "", @"[\s-]", "");
         if (phone.Length > 0 && !Regex.IsMatch(phone, @"\A09[0-9]{8}\z"))
