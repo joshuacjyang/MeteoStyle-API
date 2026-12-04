@@ -1,10 +1,9 @@
-﻿using prjMeteoStyle.Common;
+﻿using Microsoft.EntityFrameworkCore;
+using prjMeteoStyle.Common;
 using prjMeteoStyle.Data;
 using prjMeteoStyle.DTOs.Categories;
 using prjMeteoStyle.Models;
 using System.Text.RegularExpressions;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.AspNetCore.Http.HttpResults;
 namespace prjMeteoStyle.Services.Categories
 {
     public class CategoryService : ICategoryService
