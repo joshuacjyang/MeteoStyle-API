@@ -217,10 +217,35 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     [HttpPost] //POST/api/members
     public async Task<ActionResult<MemberResponse>> Create(CreateMemberRequest request, CancellationToken cancellationToken)
     {
+        var phone = Regex.Replace(request.Phone ?? "", @"[\s-]", "");
+
+        if (phone.Length > 0 && !Regex.IsMatch(phone, @"\A09[0-9]{8}\z"))
+        {
+            return BadRequest(new
+            {
+                error = new
+                {
+                    code = "VALIDATION",
+                    message = "手機號碼要是 09 開頭的 10 位數字",
+                    field = "phone"
+                }
+            });
+        }
+
+        var gender = request.Gender?.ToUpperInvariant();
+
+        if (gender is "" or "UNSAID")
+        {
+            gender = null;
+        }
+
         var user = new User
         {
             DisplayName = request.Name.Trim(),
             Email = request.Email.Trim().ToLowerInvariant(),
+            Phone = phone.Length == 0 ? null : phone,
+            Gender = gender,
+            Status = request.Status?.ToUpperInvariant() ?? "ACTIVE",
             PasswordHash = request.Password,
         };
         context.Users.Add(user);

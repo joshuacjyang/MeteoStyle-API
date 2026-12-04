@@ -33,6 +33,15 @@ public sealed class CreateMemberRequest
     [StringLength(128, MinimumLength = 8, ErrorMessage = "密碼長度需為 8 到 128 碼")]
     [RegularExpression(@"(?s)(?=.*[a-zA-Z])(?=.*[0-9]).+", ErrorMessage = "密碼要有英文與數字")]
     public string Password { get; init; } = "";
+
+    [StringLength(20, ErrorMessage = "手機號碼最多 20 個字元")]
+    public string? Phone { get; init; }
+
+    [RegularExpression("(?i:female|male|other|unsaid)", ErrorMessage = "性別選項不正確")]
+    public string? Gender { get; init; }
+
+    [RegularExpression("(?i:active|suspended)", ErrorMessage = "會員狀態只能是啟用或停用")]
+    public string? Status { get; init; }
 }
 
 // 定義修改會員時可以提供的資料及檢查規則
