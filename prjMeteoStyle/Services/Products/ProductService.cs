@@ -16,10 +16,22 @@ namespace prjMeteoStyle.Services.Products
             _context = context;
         }
 
-        public async Task<List<ProductListDto>> GetAllProductsAsync()
+        public async Task<List<ProductListDto>> GetAllProductsAsync(long? categoryId, int? temp)
         {
-            var porducts = await _context.Products.Where(p => p.Status == "ON_SALE")
-                                     .OrderByDescending(p => p.CreatedAt)
+            var query = _context.Products.Where(p => p.Status == "ON_SALE");   
+
+            if (categoryId != null)                                            
+            {
+                query = query.Where(p => p.CategoryId == categoryId
+         || p.Category.ParentCategoryId == categoryId);
+            }
+
+            if (temp != null)                                                   
+            {
+                query = query.Where(p => p.MinTempC <= temp && p.MaxTempC >= temp);
+            }
+
+            var products = await query.OrderByDescending(p => p.CreatedAt)
                                      .Select(p => new ProductListDto
                                      {
                                          ProductId = p.ProductId,
@@ -34,9 +46,10 @@ namespace prjMeteoStyle.Services.Products
                                         .Select(i => i.ImageUrl)
                                         .FirstOrDefault(),
                                          CategoryName = p.Category.CategoryName,
-                                     })
-                                  .ToListAsync();
-            return porducts;
+                                     }).ToListAsync();
+
+
+            return products;
         }
 
         public async Task<ProductDetailDto?> GetProductByIdAsync(long id)
