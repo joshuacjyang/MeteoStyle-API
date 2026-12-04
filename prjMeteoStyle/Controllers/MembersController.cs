@@ -202,6 +202,123 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         return Ok(members);
     }
 
+    [HttpPost("register")]
+    [Consumes("multipart/form-data")]
+    public async Task<ActionResult<MemberResponse>> Register(
+     [FromForm] CreateMemberRequest request,
+     IFormFile? avatar,
+     CancellationToken cancellationToken)
+    {
+        if (avatar is not null)
+        {
+            const long maxAvatarSize = 2 * 1024 * 1024;
+
+            if (avatar.Length == 0 || avatar.Length > maxAvatarSize)
+            {
+                return BadRequest(new
+                {
+                    error = new
+                    {
+                        code = "VALIDATION",
+                        message = "請選擇一張不超過 2 MB 的圖片",
+                        field = "avatar"
+                    }
+                });
+            }
+
+            if (!await HasValidAvatarHeaderAsync(avatar, cancellationToken))
+            {
+                return BadRequest(new
+                {
+                    error = new
+                    {
+                        code = "VALIDATION",
+                        message = "請選擇有效的 JPG 或 PNG 圖片",
+                        field = "avatar"
+                    }
+                });
+            }
+        }
+
+        return await CreateMemberAsync(request, avatar, cancellationToken);
+    }
+
+    private static async Task<bool> HasValidAvatarHeaderAsync(IFormFile avatar,CancellationToken cancellationToken)
+    {
+        string extension = Path.GetExtension(avatar.FileName).ToLowerInvariant();
+
+        byte[] header = new byte[8];
+        using var file = avatar.OpenReadStream();
+        int bytesRead = await file.ReadAtLeastAsync(
+            header, header.Length, false, cancellationToken);
+
+        if (extension == ".jpg" || extension == ".jpeg")
+        {
+            return bytesRead >= 3 &&
+                header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF;
+        }
+
+        if (extension == ".png")
+        {
+            byte[] pngHeader = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+            return bytesRead == 8 && header.SequenceEqual(pngHeader);
+        }
+
+        return false;
+    }
+
+    [Authorize]
+    [HttpGet("avatars/{fileName}")]   //GET/api/members/avatars/{fileName}
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetAvatar(string fileName, CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentMemberId(out var memberId))
+        {
+            return Unauthorized();
+        }
+
+        string extension = Path.GetExtension(fileName);
+        string? contentType = extension switch
+        {
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".png" => "image/png",
+            _ => null
+        };
+
+        if (contentType is null ||
+            !Guid.TryParseExact(Path.GetFileNameWithoutExtension(fileName), "N", out var imageId))
+        {
+            return NotFound();
+        }
+
+        string savedFileName = $"{imageId:N}{extension}";
+        string avatarUrl = $"/api/members/avatars/{savedFileName}";
+
+        bool isMyAvatar = await context.Users.AnyAsync(
+            user => user.UserId == memberId &&
+                user.Status == "ACTIVE" &&
+                user.AvatarUrl == avatarUrl,
+            cancellationToken);
+
+        if (!isMyAvatar)
+        {
+            return NotFound();
+        }
+
+        var environment = HttpContext.RequestServices
+            .GetRequiredService<IWebHostEnvironment>();
+        string avatarPath = Path.Combine(
+            environment.ContentRootPath, "App_Data", "avatars", savedFileName);
+
+        if (!System.IO.File.Exists(avatarPath))
+        {
+            return NotFound();
+        }
+
+        return PhysicalFile(avatarPath, contentType);
+    }
+
+
     [HttpGet("{id:long}")] //GET/api/members/{id}
     public async Task<ActionResult<MemberResponse>> GetById(long id, CancellationToken cancellationToken)
     {
@@ -215,7 +332,12 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     }
 
     [HttpPost] //POST/api/members
-    public async Task<ActionResult<MemberResponse>> Create(CreateMemberRequest request, CancellationToken cancellationToken)
+    public Task<ActionResult<MemberResponse>> Create(CreateMemberRequest request, CancellationToken cancellationToken)
+    {
+        return CreateMemberAsync(request, null, cancellationToken);
+    }
+
+    private async Task<ActionResult<MemberResponse>> CreateMemberAsync(CreateMemberRequest request,IFormFile? avatar,CancellationToken cancellationToken)
     {
         var phone = Regex.Replace(request.Phone ?? "", @"[\s-]", "");
 
@@ -248,17 +370,55 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             Status = request.Status?.ToUpperInvariant() ?? "ACTIVE",
             PasswordHash = request.Password,
         };
-        context.Users.Add(user);
+        string? avatarPath = null;
+        bool memberSaved = false;
 
         try
         {
+            if (avatar is not null)
+            {
+                var environment = HttpContext.RequestServices
+                    .GetRequiredService<IWebHostEnvironment>();
+                string avatarFolder = Path.Combine(
+                    environment.ContentRootPath, "App_Data", "avatars");
+                Directory.CreateDirectory(avatarFolder);
+
+                string extension = Path.GetExtension(avatar.FileName).ToLowerInvariant();
+                string fileName = $"{Guid.NewGuid():N}{extension}";
+                avatarPath = Path.Combine(avatarFolder, fileName);
+
+                await using (var file = new FileStream(avatarPath, FileMode.CreateNew))
+                {
+                    await avatar.CopyToAsync(file, cancellationToken);
+                }
+
+                user.AvatarUrl = $"/api/members/avatars/{fileName}";
+            }
+
+            context.Users.Add(user);
             await context.SaveChangesAsync(cancellationToken);
+            memberSaved = true;
         }
         catch (DbUpdateException ex) when (
             ex.InnerException is SqlException { Number: 2601 or 2627 } sql &&
             sql.Message.Contains("UQ_USERS_email", StringComparison.OrdinalIgnoreCase))
         {
-            return Conflict(new { error = new { code = "EMAIL_TAKEN", message = "這個電子郵件已經註冊過了", field = "email" } });
+            return Conflict(new
+            {
+                error = new
+                {
+                    code = "EMAIL_TAKEN",
+                    message = "這個電子郵件已經註冊過了",
+                    field = "email"
+                }
+            });
+        }
+        finally
+        {
+            if (!memberSaved && avatarPath is not null)
+            {
+                System.IO.File.Delete(avatarPath);
+            }
         }
 
         return CreatedAtAction(nameof(GetById), new { id = user.UserId }, ToMemberResponse(user));
@@ -272,8 +432,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     }
 
     [HttpPatch("{id:long}/status")]   //PATCH /api/members/{id}/status
-    public async Task<IActionResult> UpdateStatus(
-    long id, UpdateMemberStatusRequest request, CancellationToken cancellationToken)
+    public async Task<IActionResult> UpdateStatus(long id, UpdateMemberStatusRequest request, CancellationToken cancellationToken)
     {
         var status = request.Status.ToUpperInvariant();
 
