@@ -23,10 +23,18 @@ namespace prjMeteoStyle.Controllers
             if (result.Result == ServiceResult.BadRequest) return BadRequest(result.Message);
             if (result.Result == ServiceResult.Conflict) return Conflict(result.Message);
             return CreatedAtAction(
-    nameof(ProductsController.GetProduct),
-    "Products",
-    new { id = dto.ProductId },
-    result.Data);
+            nameof(ProductsController.GetProduct),
+            "Products",
+            new { id = dto.ProductId },
+            result.Data);
+        }
+        [HttpPut("{id}")]
+        public async Task<IActionResult> UpdateSizeChart(long id, ProductSizeChartUpdateDto dto)
+        {
+            var result = await _sizeChartService.UpdateAsync(id, dto);
+            if (result== ServiceResult.NotFound) return NotFound();
+            if (result== ServiceResult.Conflict) return Conflict();
+            return NoContent();
         }
     }
 }

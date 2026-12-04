@@ -64,8 +64,30 @@ namespace prjMeteoStyle.Services.SizeCharts
                     ShoulderCm = sizeChart.ShoulderCm
                 }
 
-            };  
+            };
+        }
+        
+        public async Task<ServiceResult> UpdateAsync(long id, ProductSizeChartUpdateDto dto)
+        {
+            var sizeChart = await _context.ProductSizeCharts.FindAsync(id);
+            if (sizeChart == null)
+            {
+                return ServiceResult.NotFound;
+            }
+            dto.SizeLabel = dto.SizeLabel.ToUpper().Trim();
+            var isExist = await _context.ProductSizeCharts.AnyAsync(p => p.SizeLabel == dto.SizeLabel && p.ProductId == sizeChart.ProductId && p.ChartId != id);
 
+            if (isExist)
+            {
+                return ServiceResult.Conflict;
+            }
+            sizeChart.SizeLabel = dto.SizeLabel;
+            sizeChart.ChestCm = dto.ChestCm;
+            sizeChart.WaistCm = dto.WaistCm;
+            sizeChart.LengthCm = dto.LengthCm;
+            sizeChart.ShoulderCm = dto.ShoulderCm;
+            await _context.SaveChangesAsync();
+            return ServiceResult.Success;
         }
     }
 }

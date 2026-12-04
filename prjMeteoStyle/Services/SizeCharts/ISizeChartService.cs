@@ -6,6 +6,7 @@ namespace prjMeteoStyle.Services.SizeCharts
     public interface ISizeChartService
     {
         Task<ServiceResponse<ProductSizeChartDto>> CreateAsync(ProductSizeChartCreateDto dto);
+        Task<ServiceResult> UpdateAsync(long id, ProductSizeChartUpdateDto dto);
     }
 }
 
