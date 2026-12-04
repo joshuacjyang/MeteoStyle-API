@@ -181,13 +181,25 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     }
 
     [HttpGet]  // GET /api/members
-    public async Task<ActionResult<List<MemberResponse>>> GetAll(CancellationToken cancellationToken)
+    public async Task<IActionResult> GetAll(CancellationToken cancellationToken)
     {
-        return await context.Users
+        var members = await context.Users
             .AsNoTracking()
             .OrderBy(user => user.UserId)
-            .Select(MemberProjection)
+            .Select(user => new
+            {
+                Id = user.UserId,
+                Name = user.DisplayName,
+                Email = user.Email,
+                Phone = user.Phone ?? "",
+                Gender = user.Gender ?? "unsaid",
+                AvatarUrl = user.AvatarUrl,
+                CreatedAt = DateTime.SpecifyKind(user.CreatedAt, DateTimeKind.Utc),
+                Status = user.Status
+            })
             .ToListAsync(cancellationToken);
+
+        return Ok(members);
     }
 
     [HttpGet("{id:long}")] //GET/api/members/{id}
