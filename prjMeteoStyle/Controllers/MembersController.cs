@@ -120,6 +120,78 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         return await UpdateProfile(id, request, cancellationToken, onlyActiveMember: true);
     }
 
+    [Authorize]
+    [HttpPut("me/avatar")]   //PUT /api/members/me/avatar
+    [Consumes("multipart/form-data")]
+    public async Task<IActionResult> UpdateMyAvatar(
+    IFormFile? avatar,
+    CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentMemberId(out var memberId))
+        {
+            return Unauthorized();
+        }
+
+        string? avatarError = avatar is null
+            ? "請選擇一張大頭貼"
+            : await GetAvatarValidationErrorAsync(avatar, cancellationToken);
+
+        if (avatar is null || avatarError is not null)
+        {
+            return BadRequest(new
+            {
+                error = new
+                {
+                    code = "VALIDATION",
+                    message = avatarError,
+                    field = "avatar"
+                }
+            });
+        }
+
+        var environment = HttpContext.RequestServices
+            .GetRequiredService<IWebHostEnvironment>();
+        string avatarFolder = Path.Combine(
+            environment.ContentRootPath, "App_Data", "avatars");
+        Directory.CreateDirectory(avatarFolder);
+
+        string extension = Path.GetExtension(avatar.FileName).ToLowerInvariant();
+        string fileName = $"{Guid.NewGuid():N}{extension}";
+        string avatarPath = Path.Combine(avatarFolder, fileName);
+        string avatarUrl = $"/api/members/avatars/{fileName}";
+        bool avatarSaved = false;
+
+        try
+        {
+            await using (var file = new FileStream(avatarPath, FileMode.CreateNew))
+            {
+                await avatar.CopyToAsync(file, cancellationToken);
+            }
+
+            int updatedCount = await context.Users
+                .Where(user => user.UserId == memberId && user.Status == "ACTIVE")
+                .ExecuteUpdateAsync(
+                    updates => updates.SetProperty(user => user.AvatarUrl, avatarUrl),
+                    cancellationToken);
+
+            if (updatedCount == 0)
+            {
+                return Unauthorized();
+            }
+
+            avatarSaved = true;
+            return Ok(new { avatarUrl });
+        }
+        finally
+        {
+            if (!avatarSaved)
+            {
+                System.IO.File.Delete(avatarPath);
+            }
+        }
+    }
+
+
     // PUT /api/members/me/password：後端先檢查新密碼格式及確認欄位，再比對目前密碼。
     [Authorize]
     [HttpPut("me/password")]
@@ -211,29 +283,17 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     {
         if (avatar is not null)
         {
-            const long maxAvatarSize = 2 * 1024 * 1024;
+            string? avatarError = await GetAvatarValidationErrorAsync(
+                avatar, cancellationToken);
 
-            if (avatar.Length == 0 || avatar.Length > maxAvatarSize)
+            if (avatarError is not null)
             {
                 return BadRequest(new
                 {
                     error = new
                     {
                         code = "VALIDATION",
-                        message = "請選擇一張不超過 2 MB 的圖片",
-                        field = "avatar"
-                    }
-                });
-            }
-
-            if (!await HasValidAvatarHeaderAsync(avatar, cancellationToken))
-            {
-                return BadRequest(new
-                {
-                    error = new
-                    {
-                        code = "VALIDATION",
-                        message = "請選擇有效的 JPG 或 PNG 圖片",
+                        message = avatarError,
                         field = "avatar"
                     }
                 });
@@ -241,6 +301,25 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         }
 
         return await CreateMemberAsync(request, avatar, cancellationToken);
+    }
+
+    private static async Task<string?> GetAvatarValidationErrorAsync(
+    IFormFile avatar,
+    CancellationToken cancellationToken)
+    {
+        const long maxAvatarSize = 2 * 1024 * 1024;
+
+        if (avatar.Length == 0 || avatar.Length > maxAvatarSize)
+        {
+            return "請選擇一張不超過 2 MB 的圖片";
+        }
+
+        if (!await HasValidAvatarHeaderAsync(avatar, cancellationToken))
+        {
+            return "請選擇有效的 JPG 或 PNG 圖片";
+        }
+
+        return null;
     }
 
     private static async Task<bool> HasValidAvatarHeaderAsync(IFormFile avatar,CancellationToken cancellationToken)
