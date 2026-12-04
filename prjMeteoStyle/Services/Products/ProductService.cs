@@ -2,6 +2,7 @@
 using prjMeteoStyle.Data;
 using prjMeteoStyle.DTOs.Products;
 using prjMeteoStyle.Models;
+using static System.Net.Mime.MediaTypeNames;
 
 
 namespace prjMeteoStyle.Services.Products
@@ -46,20 +47,52 @@ namespace prjMeteoStyle.Services.Products
                                                      ProductId = p.ProductId,
                                                      ProductName = p.ProductName,
                                                      BrandName = p.Brand.BrandName,
-                                                     BasePrice=p.BasePrice,
-                                                     SalePrice=p.SalePrice,
-                                                     CategoryName=p.Category.CategoryName,
-                                                     MinTempC=p.MinTempC,
-                                                     MaxTempC=p.MaxTempC,
-                                                     IsWaterResistant=p.IsWaterResistant,
-                                                     LayerType=p.LayerType,
-                                                     ModelFitNote=p.ModelFitNote,
-                                                     ModelHeightCm=p.ModelHeightCm,
-                                                     ModelSizeWorn=p.ModelSizeWorn,
-                                                     ModelWeightKg=p.ModelWeightKg,
-                                                     Description=p.Description,
+                                                     BasePrice = p.BasePrice,
+                                                     SalePrice = p.SalePrice,
+                                                     CategoryName = p.Category.CategoryName,
+                                                     MinTempC = p.MinTempC,
+                                                     MaxTempC = p.MaxTempC,
+                                                     IsWaterResistant = p.IsWaterResistant,
+                                                     LayerType = p.LayerType,
+                                                     ModelFitNote = p.ModelFitNote,
+                                                     ModelHeightCm = p.ModelHeightCm,
+                                                     ModelSizeWorn = p.ModelSizeWorn,
+                                                     ModelWeightKg = p.ModelWeightKg,
+                                                     Description = p.Description,
+                                                     SizeCharts = p.ProductSizeCharts.Select(sc => new ProductSizeChartDto
+                                                     {
+                                                         ChartId = sc.ChartId,
+                                                         SizeLabel = sc.SizeLabel,
+                                                         LengthCm = sc.LengthCm,
+                                                         ChestCm = sc.ChestCm,
+                                                         ShoulderCm = sc.ShoulderCm,
+                                                         WaistCm = sc.WaistCm
+                                                     }).ToList(),
+                                                     Variants = p.ProductVariants.Where(v => v.IsActive)
+                                                     .Select(v => new ProductVariantDto
+                                                     {
+                                                         VariantId = v.VariantId,
+                                                         Sku = v.Sku,
+                                                         Color = v.Color,
+                                                         Size = v.Size
+                                                     }).ToList(),
+                                                     Images = _context.ProductImages
+                                                       .Where(i => i.ProductId == p.ProductId)
+                                                       .OrderBy(i => i.SortOrder)
+                                                       .Select(i => new ProductImageDto
+                                                       {
+                                                           SortOrder = i.SortOrder,
+                                                           ImageUrl = i.ImageUrl,
+                                                           IsPrimary = i.IsPrimary,
+                                                           VariantId = i.VariantId,
+                                                           ImageId = i.ImageId
+
+                                                       })
+                                                       .ToList(),
+
+
                                                  })
-                                                  .FirstOrDefaultAsync();
+                                                  .FirstOrDefaultAsync();   
 
             return product;
         }

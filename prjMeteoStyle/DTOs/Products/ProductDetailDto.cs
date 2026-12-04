@@ -22,9 +22,11 @@
         public string? ModelFitNote { get; set; }
         public string? Description { get; set; }
 
+        public List<ProductSizeChartDto> SizeCharts { get; set; }= new List<ProductSizeChartDto>();
 
+        public List<ProductVariantDto> Variants { get; set; } = new List<ProductVariantDto>();
 
-
+        public List<ProductImageDto> Images { get; set; } = new List<ProductImageDto>();
 
     }
 }
