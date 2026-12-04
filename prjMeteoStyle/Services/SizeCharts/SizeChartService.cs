@@ -89,5 +89,16 @@ namespace prjMeteoStyle.Services.SizeCharts
             await _context.SaveChangesAsync();
             return ServiceResult.Success;
         }
+        public async Task<ServiceResult> DeleteAsync(long id)
+        {
+            var sizeChart = await _context.ProductSizeCharts.FindAsync(id);
+            if (sizeChart == null)
+            {
+                return ServiceResult.NotFound;
+            }
+            _context.ProductSizeCharts.Remove(sizeChart);
+            await _context.SaveChangesAsync();
+            return ServiceResult.Success;
+        }
     }
 }

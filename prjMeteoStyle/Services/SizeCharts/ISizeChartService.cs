@@ -7,6 +7,7 @@ namespace prjMeteoStyle.Services.SizeCharts
     {
         Task<ServiceResponse<ProductSizeChartDto>> CreateAsync(ProductSizeChartCreateDto dto);
         Task<ServiceResult> UpdateAsync(long id, ProductSizeChartUpdateDto dto);
+        Task<ServiceResult> DeleteAsync(long id);
     }
 }
 

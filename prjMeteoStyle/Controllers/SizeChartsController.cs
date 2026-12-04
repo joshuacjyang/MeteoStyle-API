@@ -36,5 +36,12 @@ namespace prjMeteoStyle.Controllers
             if (result== ServiceResult.Conflict) return Conflict();
             return NoContent();
         }
+        [HttpDelete("{id}")]
+        public async Task<IActionResult> DeleteSizeChart(long id)
+        {
+            var result = await _sizeChartService.DeleteAsync(id);
+            if (result== ServiceResult.NotFound) return NotFound();
+            return NoContent();
+        }
     }
 }
