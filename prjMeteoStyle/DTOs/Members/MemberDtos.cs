@@ -45,7 +45,7 @@ public sealed class CreateMemberRequest
 }
 
 // 定義修改會員時可以提供的資料及檢查規則
-public sealed class UpdateMemberRequest
+public class UpdateMemberRequest
 {
     [Required(ErrorMessage = "請填姓名")]
     [StringLength(50, ErrorMessage = "姓名最多 50 個字元")]
@@ -58,6 +58,23 @@ public sealed class UpdateMemberRequest
     [RegularExpression("(?i:female|male|other|unsaid)", ErrorMessage = "性別選項不正確")]
     public string? Gender { get; init; }
 }
+public sealed class AdminUpdateMemberRequest : UpdateMemberRequest
+{
+    [StringLength(254, MinimumLength = 1, ErrorMessage = "電子郵件長度需為 1 到 254 個字元")]
+    [RegularExpression(@"[^\s@]+@[^\s@]+\.[^\s@]+", ErrorMessage = "電子郵件格式不對")]
+    public string? Email { get; init; }
+
+    [StringLength(9, MinimumLength = 1, ErrorMessage = "請選擇會員狀態")]
+    [RegularExpression("(?i:active|suspended)", ErrorMessage = "會員狀態只能是啟用或停用")]
+    public string? Status { get; init; }
+}
+public sealed class UpdateMemberStatusRequest
+{
+    [Required(ErrorMessage = "請選擇會員狀態")]
+    [RegularExpression("(?i:active|suspended)", ErrorMessage = "會員狀態只能是啟用或停用")]
+    public string Status { get; init; } = "";
+}
+
 
 // 接收更改密碼表單送來的三個欄位。
 public sealed class ChangeMemberPasswordRequest

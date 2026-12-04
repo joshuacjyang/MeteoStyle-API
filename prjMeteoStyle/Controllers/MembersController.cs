@@ -265,18 +265,38 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     }
 
     [HttpPut("{id:long}")]  //PUT/api/members/{id}
-    public async Task<ActionResult<MemberResponse>> Update(long id, UpdateMemberRequest request, CancellationToken cancellationToken)
+    public async Task<ActionResult<MemberResponse>> Update(long id, AdminUpdateMemberRequest request, CancellationToken cancellationToken)
     {
         // 後台仍可以依指定編號編輯會員，沿用相同的欄位檢查和儲存流程。
         return await UpdateProfile(id, request, cancellationToken, onlyActiveMember: false);
     }
 
+    [HttpPatch("{id:long}/status")]   //PATCH /api/members/{id}/status
+    public async Task<IActionResult> UpdateStatus(
+    long id, UpdateMemberStatusRequest request, CancellationToken cancellationToken)
+    {
+        var status = request.Status.ToUpperInvariant();
+
+        var updatedCount = await context.Users
+            .Where(user => user.UserId == id)
+            .ExecuteUpdateAsync(
+                updates => updates.SetProperty(user => user.Status, status),
+                cancellationToken);
+
+        if (updatedCount == 0)
+        {
+            return MemberNotFound();
+        }
+
+        return NoContent();
+    }
+
     // 會員中心和原本的會員管理共用這段，讓兩邊使用同一套資料格式。
-    private async Task<ActionResult<MemberResponse>> UpdateProfile(
-        long id, UpdateMemberRequest request, CancellationToken cancellationToken, bool onlyActiveMember)
+    private async Task<ActionResult<MemberResponse>> UpdateProfile(long id, UpdateMemberRequest request, CancellationToken cancellationToken, bool onlyActiveMember)
     {
         // 手機可留空。有填寫時先去掉空白和連字號，再檢查手機格式。
         var phone = Regex.Replace(request.Phone ?? "", @"[\s-]", "");
+
         if (phone.Length > 0 && !Regex.IsMatch(phone, @"\A09[0-9]{8}\z"))
         {
             return BadRequest(new
@@ -298,6 +318,24 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         var gender = request.Gender?.ToUpperInvariant();
         user.Gender = gender is null or "" or "UNSAID" ? null : gender;
 
+        // 如果收到的是管理員用的修改表單，就用 adminRequest 這個名字來讀它。
+        if (request is AdminUpdateMemberRequest adminRequest)
+        {
+            // 有傳 Email，才更新會員的 Email。收到 null 就保留原本的值。
+            if (adminRequest.Email is not null)
+            {
+                // 先去掉 Email 前後的空白，再把英文字母統一轉成小寫。
+                user.Email = adminRequest.Email.Trim().ToLowerInvariant();
+            }
+
+            // 有傳會員狀態，才更新會員的狀態。收到 null 就保留原本的值。
+            if (adminRequest.Status is not null)
+            {
+                // 把狀態的英文字母統一轉成大寫，例如 active 會變成 ACTIVE。
+                user.Status = adminRequest.Status.ToUpperInvariant();
+            }
+        }
+
         try
         {
             await context.SaveChangesAsync(cancellationToken);
@@ -306,6 +344,20 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         {
             // 若資料在查詢後被刪除，依會員中心或後台的操作回傳對應錯誤。
             return onlyActiveMember ? Unauthorized() : MemberNotFound();
+        }
+        catch (DbUpdateException ex) when (
+        ex.InnerException is SqlException { Number: 2601 or 2627 } sql &&
+        sql.Message.Contains("UQ_USERS_email", StringComparison.OrdinalIgnoreCase))
+        {
+            return Conflict(new
+            {
+                error = new
+                {
+                    code = "EMAIL_TAKEN",
+                    message = "這個電子郵件已經註冊過了",
+                    field = "email"
+                }
+            });
         }
 
         return Ok(ToMemberResponse(user));
