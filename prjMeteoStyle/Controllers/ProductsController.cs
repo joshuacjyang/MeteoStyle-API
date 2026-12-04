@@ -16,9 +16,9 @@ namespace prjMeteoStyle.Controllers
         { _productservice = productservice; }
 
         [HttpGet]
-        public async Task<IActionResult> GetProducts(long? categoryId, int? temp)
+        public async Task<IActionResult> GetProducts(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice)
         {
-            var products = await _productservice.GetAllProductsAsync(categoryId, temp);
+            var products = await _productservice.GetAllProductsAsync(categoryId, temp, sort, minPrice, maxPrice);
             return Ok(products);
         }
         [HttpGet("{id}")]

@@ -16,22 +16,44 @@ namespace prjMeteoStyle.Services.Products
             _context = context;
         }
 
-        public async Task<List<ProductListDto>> GetAllProductsAsync(long? categoryId, int? temp)
+        public async Task<List<ProductListDto>> GetAllProductsAsync(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice)
         {
-            var query = _context.Products.Where(p => p.Status == "ON_SALE");   
+            var query = _context.Products.Where(p => p.Status == "ON_SALE");
 
-            if (categoryId != null)                                            
+            if (categoryId != null)
             {
                 query = query.Where(p => p.CategoryId == categoryId
          || p.Category.ParentCategoryId == categoryId);
             }
 
-            if (temp != null)                                                   
+            if (temp != null)
             {
                 query = query.Where(p => p.MinTempC <= temp && p.MaxTempC >= temp);
             }
+            if (minPrice != null)
+            {
+                query = query.Where(p => (p.SalePrice ?? p.BasePrice) >= minPrice);
+            }
 
-            var products = await query.OrderByDescending(p => p.CreatedAt)
+            if (maxPrice != null)
+            {
+                query = query.Where(p => (p.SalePrice ?? p.BasePrice) <= maxPrice);
+            }
+
+            if (sort == "price_asc")
+            {
+                query = query.OrderBy(p => p.SalePrice != null ? p.SalePrice : p.BasePrice);
+            }
+            else if (sort == "price_desc")
+            {
+                query = query.OrderByDescending(p => p.SalePrice != null ? p.SalePrice : p.BasePrice);
+            }
+            else
+            {
+                query = query.OrderByDescending(p => p.CreatedAt);
+            }
+
+            var products = await query
                                      .Select(p => new ProductListDto
                                      {
                                          ProductId = p.ProductId,
@@ -105,7 +127,7 @@ namespace prjMeteoStyle.Services.Products
 
 
                                                  })
-                                                  .FirstOrDefaultAsync();   
+                                                  .FirstOrDefaultAsync();
 
             return product;
         }
