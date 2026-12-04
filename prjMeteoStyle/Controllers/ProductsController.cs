@@ -16,9 +16,13 @@ namespace prjMeteoStyle.Controllers
         { _productservice = productservice; }
 
         [HttpGet]
-        public async Task<IActionResult> GetProducts(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice)
+        public async Task<IActionResult> GetProducts(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice, int page = 1, int pageSize = 12)
         {
-            var products = await _productservice.GetAllProductsAsync(categoryId, temp, sort, minPrice, maxPrice);
+            if (page < 1 || pageSize < 1 || pageSize > 50)
+            {
+                return BadRequest("頁碼必須大於等於 1，每頁項目數必須介於 1 到 50");          
+            }
+            var products = await _productservice.GetAllProductsAsync(categoryId, temp, sort, minPrice, maxPrice, page, pageSize);
             return Ok(products);
         }
         [HttpGet("{id}")]

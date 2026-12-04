@@ -1,8 +1,7 @@
 ﻿using Microsoft.EntityFrameworkCore;
 using prjMeteoStyle.Data;
+using prjMeteoStyle.DTOs.Common;
 using prjMeteoStyle.DTOs.Products;
-using prjMeteoStyle.Models;
-using static System.Net.Mime.MediaTypeNames;
 
 
 namespace prjMeteoStyle.Services.Products
@@ -16,7 +15,7 @@ namespace prjMeteoStyle.Services.Products
             _context = context;
         }
 
-        public async Task<List<ProductListDto>> GetAllProductsAsync(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice)
+        public async Task<PagedResultDto<ProductListDto>> GetAllProductsAsync(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice, int page, int pageSize)
         {
             var query = _context.Products.Where(p => p.Status == "ON_SALE");
 
@@ -40,6 +39,8 @@ namespace prjMeteoStyle.Services.Products
                 query = query.Where(p => (p.SalePrice ?? p.BasePrice) <= maxPrice);
             }
 
+            var totalCount = await query.CountAsync();
+
             if (sort == "price_asc")
             {
                 query = query.OrderBy(p => p.SalePrice != null ? p.SalePrice : p.BasePrice);
@@ -52,7 +53,7 @@ namespace prjMeteoStyle.Services.Products
             {
                 query = query.OrderByDescending(p => p.CreatedAt);
             }
-
+            query = query.Skip((page - 1) * pageSize).Take(pageSize);
             var products = await query
                                      .Select(p => new ProductListDto
                                      {
@@ -71,7 +72,13 @@ namespace prjMeteoStyle.Services.Products
                                      }).ToListAsync();
 
 
-            return products;
+            return new PagedResultDto<ProductListDto>
+            {
+                TotalCount = totalCount,
+                Page = page,
+                PageSize = pageSize,
+                Items = products
+            };
         }
 
         public async Task<ProductDetailDto?> GetProductByIdAsync(long id)
