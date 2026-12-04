@@ -1,4 +1,5 @@
-﻿using prjMeteoStyle.DTOs.Common;
+﻿using prjMeteoStyle.Common;
+using prjMeteoStyle.DTOs.Common;
 using prjMeteoStyle.DTOs.Products;
 
 namespace prjMeteoStyle.Services.Products
@@ -7,5 +8,6 @@ namespace prjMeteoStyle.Services.Products
     {
         Task<PagedResultDto<ProductListDto>> GetAllProductsAsync(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice, int page, int pageSize);
         Task<ProductDetailDto?> GetProductByIdAsync(long id);
+        Task<ServiceResult> UpdateThemesAsync(long id, ProductThemesUpdateDto dto);
     }
 }

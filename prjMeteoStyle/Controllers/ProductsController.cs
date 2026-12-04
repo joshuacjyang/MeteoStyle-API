@@ -1,6 +1,8 @@
 ﻿using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using prjMeteoStyle.Common;
 using prjMeteoStyle.Data;
+using prjMeteoStyle.DTOs.Products;
 using prjMeteoStyle.Services.Products;
 
 namespace prjMeteoStyle.Controllers
@@ -20,7 +22,7 @@ namespace prjMeteoStyle.Controllers
         {
             if (page < 1 || pageSize < 1 || pageSize > 50)
             {
-                return BadRequest("頁碼必須大於等於 1，每頁項目數必須介於 1 到 50");          
+                return BadRequest("頁碼必須大於等於 1，每頁項目數必須介於 1 到 50");
             }
             var products = await _productservice.GetAllProductsAsync(categoryId, temp, sort, minPrice, maxPrice, page, pageSize);
             return Ok(products);
@@ -37,6 +39,20 @@ namespace prjMeteoStyle.Controllers
             return Ok(product);
         }
 
+        [HttpPut("{id}/themes")]
+        public async Task<IActionResult> UpdateProductThemes(long id, ProductThemesUpdateDto dto)
+        {
+            var result = await _productservice.UpdateThemesAsync(id, dto);
+            if (result == ServiceResult.NotFound)
+            {
+                return NotFound();
+            }
+            if (result == ServiceResult.BadRequest)
+            {
+                return BadRequest();
+            }
+            return NoContent();
+        }
     }
 
 }

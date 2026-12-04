@@ -1,4 +1,5 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using prjMeteoStyle.Common;
 using prjMeteoStyle.Data;
 using prjMeteoStyle.DTOs.Common;
 using prjMeteoStyle.DTOs.Products;
@@ -137,6 +138,35 @@ namespace prjMeteoStyle.Services.Products
                                                   .FirstOrDefaultAsync();
 
             return product;
+        }
+
+        public async Task<ServiceResult> UpdateThemesAsync(long id, ProductThemesUpdateDto dto)
+        {
+            var product = await _context.Products
+                   .Include(p => p.Themes)
+                   .FirstOrDefaultAsync(p => p.ProductId == id);
+            if (product == null)
+            {
+                return ServiceResult.NotFound;
+            }
+            var themeIds = dto.ThemeIds.Distinct().ToList(); 
+            var themes = await _context.StyleThemes
+                   .Where(t => themeIds.Contains(t.ThemeId))
+                   .ToListAsync();
+
+            if (themes.Count != themeIds.Count)
+            {
+                return ServiceResult.BadRequest;
+            }
+
+            product.Themes.Clear();
+            foreach (var theme in themes)
+            {
+                product.Themes.Add(theme);
+            }
+            await _context.SaveChangesAsync();
+
+            return ServiceResult.Success;
         }
     }
 }
