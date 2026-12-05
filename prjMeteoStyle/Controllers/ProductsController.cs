@@ -34,7 +34,7 @@ namespace prjMeteoStyle.Controllers
             var product = await _productservice.GetProductByIdAsync(id);
             if (product == null)
             {
-                return NotFound();
+                return NotFound("商品不存在或已下架");
             }
             return Ok(product);
         }
@@ -45,11 +45,11 @@ namespace prjMeteoStyle.Controllers
             var result = await _productservice.UpdateThemesAsync(id, dto);
             if (result == ServiceResult.NotFound)
             {
-                return NotFound();
+                return NotFound("商品不存在");
             }
             if (result == ServiceResult.BadRequest)
             {
-                return BadRequest();
+                return BadRequest("部分主題不存在");
             }
             return NoContent();
         }

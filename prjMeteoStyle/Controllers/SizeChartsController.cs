@@ -32,15 +32,15 @@ namespace prjMeteoStyle.Controllers
         public async Task<IActionResult> UpdateSizeChart(long id, ProductSizeChartUpdateDto dto)
         {
             var result = await _sizeChartService.UpdateAsync(id, dto);
-            if (result== ServiceResult.NotFound) return NotFound();
-            if (result== ServiceResult.Conflict) return Conflict();
+            if (result== ServiceResult.NotFound) return NotFound("尺寸表不存在");
+            if (result== ServiceResult.Conflict) return Conflict("尺寸標籤已存在");
             return NoContent();
         }
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeleteSizeChart(long id)
         {
             var result = await _sizeChartService.DeleteAsync(id);
-            if (result== ServiceResult.NotFound) return NotFound();
+            if (result== ServiceResult.NotFound) return NotFound("尺寸表不存在");
             return NoContent();
         }
     }

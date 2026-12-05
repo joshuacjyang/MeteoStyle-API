@@ -26,7 +26,7 @@ namespace prjMeteoStyle.Controllers
         public async Task<IActionResult> GetBrand(long id)
         {
             var brand = await _brandService.GetByIdAsync(id);
-            if (brand == null) return NotFound();
+            if (brand == null) return NotFound("品牌不存在");
             return Ok(brand);
         }
         [HttpPost]
@@ -41,7 +41,7 @@ namespace prjMeteoStyle.Controllers
         public async Task<IActionResult> UpdateBrand(long id, BrandUpdateDto dto)
         {
             var result = await _brandService.UpdateAsync(id, dto);
-            if (result == ServiceResult.NotFound) return NotFound();
+            if (result == ServiceResult.NotFound) return NotFound("品牌不存在");
             if (result == ServiceResult.Conflict) return Conflict("該品牌已存在");
             return NoContent();
         }
@@ -50,7 +50,7 @@ namespace prjMeteoStyle.Controllers
         public async Task<IActionResult> DeleteBrand(long id)
         {
             var result = await _brandService.DeleteAsync(id);
-            if (result == ServiceResult.NotFound) return NotFound();
+            if (result == ServiceResult.NotFound) return NotFound("品牌不存在");
             if (result == ServiceResult.Conflict) return Conflict("此品牌底下還有商品，無法刪除");
             return NoContent();
         }

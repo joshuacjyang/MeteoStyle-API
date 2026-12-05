@@ -29,21 +29,17 @@ namespace prjMeteoStyle.Controllers
         public async Task<IActionResult> GetCategory(long id)
         {
             var category = await _categoryService.GetByIdAsync(id);
-            if (category == null) return NotFound();
+            if (category == null) return NotFound("分類不存在");
             return Ok(category);
         }
 
         [HttpPost]
         public async Task<IActionResult> CreateCategory(CategoryCreateDto dto)
         {
-            // 拿到便當盒
             var response = await _categoryService.CreateAsync(dto);
-
-            // 看 Result 格
             if (response.Result == ServiceResult.BadRequest) return BadRequest(response.Message);
             if (response.Result == ServiceResult.Conflict) return Conflict(response.Message);
 
-            // 成功：從 Data 格拿出新分類
             var category = response.Data!;
             return CreatedAtAction(nameof(GetCategory), new { id = category.CategoryId }, category);
         }
