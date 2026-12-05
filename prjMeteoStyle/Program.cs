@@ -37,6 +37,9 @@ builder.Services.AddControllers()
 builder.Services.AddHttpClient();
 builder.Services.AddOpenApi();
 
+//===============================
+// 設定會員與管理員的 Cookie 登入驗證
+//===============================
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>
     {
@@ -47,6 +50,15 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
         options.ExpireTimeSpan = TimeSpan.FromDays(7);
         options.SlidingExpiration = false;
+    })
+    .AddCookie("AdminCookie", options =>
+    {
+        options.Cookie.Name = "MeteoStyle.Admin";
+        options.Cookie.Path = "/api";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SameSite = SameSiteMode.Strict;
+        options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+        options.ExpireTimeSpan = TimeSpan.FromHours(8);
     });
 
 // ================================
@@ -79,6 +91,8 @@ app.UseHttpsRedirection();
 
 app.UseRouting();
 
+
+
 // ================================
 // 啟用 CORS
 // ================================
@@ -88,5 +102,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+
+app.UseStaticFiles();
 
 app.Run();

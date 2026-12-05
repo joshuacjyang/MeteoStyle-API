@@ -4,3 +4,10 @@ GET {{prjMeteoStyle_HostAddress}}/weatherforecast/
 Accept: application/json
 
 ###
+POST https://localhost:7231/api/admin-auth/login
+Content-Type: application/json
+
+{
+  "account": "no-such-admin",
+  "password": "wrong-password"
+}

@@ -83,6 +83,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             new ClaimsPrincipal(identity),
             new AuthenticationProperties { IsPersistent = request.Remember });
 
+        //整包USER資料都傳
         return Ok(ToMemberResponse(user));
     }
 
@@ -123,9 +124,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     [Authorize]
     [HttpPut("me/avatar")]   //PUT /api/members/me/avatar
     [Consumes("multipart/form-data")]
-    public async Task<IActionResult> UpdateMyAvatar(
-    IFormFile? avatar,
-    CancellationToken cancellationToken)
+    public async Task<IActionResult> UpdateMyAvatar(IFormFile? avatar, CancellationToken cancellationToken)
     {
         if (!TryGetCurrentMemberId(out var memberId))
         {
@@ -152,7 +151,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         var environment = HttpContext.RequestServices
             .GetRequiredService<IWebHostEnvironment>();
         string avatarFolder = Path.Combine(
-            environment.ContentRootPath, "App_Data", "avatars");
+            environment.ContentRootPath, "wwwroot", "avatars");
         Directory.CreateDirectory(avatarFolder);
 
         string extension = Path.GetExtension(avatar.FileName).ToLowerInvariant();
@@ -274,12 +273,9 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         return Ok(members);
     }
 
-    [HttpPost("register")]
+    [HttpPost("register")]  // Post /api/members/register
     [Consumes("multipart/form-data")]
-    public async Task<ActionResult<MemberResponse>> Register(
-     [FromForm] CreateMemberRequest request,
-     IFormFile? avatar,
-     CancellationToken cancellationToken)
+    public async Task<ActionResult<MemberResponse>> Register( [FromForm] CreateMemberRequest request, IFormFile? avatar, CancellationToken cancellationToken)
     {
         if (avatar is not null)
         {
@@ -303,9 +299,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         return await CreateMemberAsync(request, avatar, cancellationToken);
     }
 
-    private static async Task<string?> GetAvatarValidationErrorAsync(
-    IFormFile avatar,
-    CancellationToken cancellationToken)
+    private static async Task<string?> GetAvatarValidationErrorAsync(IFormFile avatar, CancellationToken cancellationToken)
     {
         const long maxAvatarSize = 2 * 1024 * 1024;
 
@@ -387,7 +381,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         var environment = HttpContext.RequestServices
             .GetRequiredService<IWebHostEnvironment>();
         string avatarPath = Path.Combine(
-            environment.ContentRootPath, "App_Data", "avatars", savedFileName);
+            environment.ContentRootPath, "wwwroot", "avatars", savedFileName);
 
         if (!System.IO.File.Exists(avatarPath))
         {
@@ -459,7 +453,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
                 var environment = HttpContext.RequestServices
                     .GetRequiredService<IWebHostEnvironment>();
                 string avatarFolder = Path.Combine(
-                    environment.ContentRootPath, "App_Data", "avatars");
+                    environment.ContentRootPath, "wwwroot", "avatars");
                 Directory.CreateDirectory(avatarFolder);
 
                 string extension = Path.GetExtension(avatar.FileName).ToLowerInvariant();

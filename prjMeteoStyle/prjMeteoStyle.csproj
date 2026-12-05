@@ -30,4 +30,11 @@
     <Folder Include="Services\Members\" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="wwwroot\avatars\1fb7da4538e447aca71a6d3bbec56798.png" />
+    <None Include="wwwroot\avatars\31a55575c423460abbf69de9bdef6252.jpg" />
+    <None Include="wwwroot\avatars\67f193074d75408bb63efbd4e31e726f.jpg" />
+    <None Include="wwwroot\avatars\a7b7f9f202f7499d9b3e1a73720f0215.png" />
+  </ItemGroup>
+
 </Project>
