@@ -132,6 +132,16 @@ namespace prjMeteoStyle.Services.Products
 
                                                        })
                                                        .ToList(),
+                                                     Themes = p.Themes.Where(t => t.IsActive)
+                                                     .OrderBy(t => t.SortOrder)
+                                                     .Select(t => new ProductThemeDto 
+                                                     {
+                                                        ThemeId = t.ThemeId,
+                                                         ThemeCode = t.ThemeCode,
+                                                         ThemeName = t.ThemeName,
+                                                         AccentColor = t.AccentColor
+                                                     })
+                                                     .ToList(),
 
 
                                                  })

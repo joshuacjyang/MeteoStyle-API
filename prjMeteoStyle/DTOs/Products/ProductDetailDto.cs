@@ -28,5 +28,7 @@
 
         public List<ProductImageDto> Images { get; set; } = new List<ProductImageDto>();
 
+        public List<ProductThemeDto> Themes { get; set; } = new List<ProductThemeDto>();
+
     }
 }
