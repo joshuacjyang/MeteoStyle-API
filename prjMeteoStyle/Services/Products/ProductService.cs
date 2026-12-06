@@ -117,7 +117,8 @@ namespace prjMeteoStyle.Services.Products
                                                          VariantId = v.VariantId,
                                                          Sku = v.Sku,
                                                          Color = v.Color,
-                                                         Size = v.Size
+                                                         Size = v.Size,
+                                                         StockQuantity = v.Inventories.Sum(i => i.StockQuantity)
                                                      }).ToList(),
                                                      Images = _context.ProductImages
                                                        .Where(i => i.ProductId == p.ProductId)

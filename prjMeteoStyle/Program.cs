@@ -43,6 +43,7 @@ builder.Services.AddControllers()
 builder.Services.AddHttpClient();
 builder.Services.AddOpenApi();
 
+
 // ================================
 // 4. 設定 CORS
 // ================================
@@ -72,6 +73,8 @@ if (app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 
 app.UseRouting();
+
+app.UseStaticFiles();
 
 // ================================
 // 啟用 CORS
