@@ -22,7 +22,7 @@ namespace prjMeteoStyle.Controllers
         {
             if (page < 1 || pageSize < 1 || pageSize > 50)
             {
-                return BadRequest("頁碼必須大於等於 1，每頁項目數必須介於 1 到 50");
+                return Problem(detail: "頁碼必須大於等於 1，每頁項目數必須介於 1 到 50", statusCode: 400);
             }
             var products = await _productservice.GetAllProductsAsync(categoryId, temp, sort, minPrice, maxPrice, page, pageSize, keyword, brandIds);
             return Ok(products);
@@ -34,7 +34,7 @@ namespace prjMeteoStyle.Controllers
             var product = await _productservice.GetProductByIdAsync(id);
             if (product == null)
             {
-                return NotFound("商品不存在或已下架");
+                return Problem(detail: "商品不存在或已下架", statusCode: 404);
             }
             return Ok(product);
         }
@@ -45,11 +45,11 @@ namespace prjMeteoStyle.Controllers
             var result = await _productservice.UpdateThemesAsync(id, dto);
             if (result == ServiceResult.NotFound)
             {
-                return NotFound("商品不存在");
+                return Problem(detail: "商品不存在", statusCode: 404);
             }
             if (result == ServiceResult.BadRequest)
             {
-                return BadRequest("部分主題不存在");
+                return Problem(detail: "部分主題不存在", statusCode: 400);
             }
             return NoContent();
         }

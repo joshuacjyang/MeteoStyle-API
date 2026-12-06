@@ -20,8 +20,8 @@ namespace prjMeteoStyle.Controllers
         public async Task<IActionResult> CreateSizeChart(ProductSizeChartCreateDto dto)
         {
             var result = await _sizeChartService.CreateAsync(dto);
-            if (result.Result == ServiceResult.BadRequest) return BadRequest(result.Message);
-            if (result.Result == ServiceResult.Conflict) return Conflict(result.Message);
+            if (result.Result == ServiceResult.BadRequest) return Problem(detail: result.Message, statusCode: 400);
+            if (result.Result == ServiceResult.Conflict) return Problem(detail: result.Message, statusCode: 409);
             return CreatedAtAction(
             nameof(ProductsController.GetProduct),
             "Products",
@@ -32,15 +32,15 @@ namespace prjMeteoStyle.Controllers
         public async Task<IActionResult> UpdateSizeChart(long id, ProductSizeChartUpdateDto dto)
         {
             var result = await _sizeChartService.UpdateAsync(id, dto);
-            if (result== ServiceResult.NotFound) return NotFound("尺寸表不存在");
-            if (result== ServiceResult.Conflict) return Conflict("尺寸標籤已存在");
+            if (result== ServiceResult.NotFound) return Problem(detail: "尺寸表不存在", statusCode: 404);
+            if (result== ServiceResult.Conflict) return Problem(detail: "尺寸標籤已存在", statusCode: 409);
             return NoContent();
         }
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeleteSizeChart(long id)
         {
             var result = await _sizeChartService.DeleteAsync(id);
-            if (result== ServiceResult.NotFound) return NotFound("尺寸表不存在");
+            if (result== ServiceResult.NotFound) return Problem(detail: "尺寸表不存在", statusCode: 404);
             return NoContent();
         }
     }

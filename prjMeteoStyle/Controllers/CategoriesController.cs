@@ -29,7 +29,7 @@ namespace prjMeteoStyle.Controllers
         public async Task<IActionResult> GetCategory(long id)
         {
             var category = await _categoryService.GetByIdAsync(id);
-            if (category == null) return NotFound("分類不存在");
+            if (category == null) return Problem(detail: "分類不存在", statusCode: 404);
             return Ok(category);
         }
 
@@ -37,8 +37,8 @@ namespace prjMeteoStyle.Controllers
         public async Task<IActionResult> CreateCategory(CategoryCreateDto dto)
         {
             var response = await _categoryService.CreateAsync(dto);
-            if (response.Result == ServiceResult.BadRequest) return BadRequest(response.Message);
-            if (response.Result == ServiceResult.Conflict) return Conflict(response.Message);
+            if (response.Result == ServiceResult.BadRequest) return Problem(detail: response.Message, statusCode: 400);
+            if (response.Result == ServiceResult.Conflict) return Problem(detail: response.Message, statusCode: 409);
 
             var category = response.Data!;
             return CreatedAtAction(nameof(GetCategory), new { id = category.CategoryId }, category);
@@ -49,10 +49,10 @@ namespace prjMeteoStyle.Controllers
         {
             var response = await _categoryService.UpdateAsync(id, dto);
 
-            if (response.Result == ServiceResult.NotFound) return NotFound(response.Message);
-            if (response.Result == ServiceResult.BadRequest) return BadRequest(response.Message);
-            if (response.Result == ServiceResult.Conflict) return Conflict(response.Message);
-            
+            if (response.Result == ServiceResult.NotFound) return Problem(detail: response.Message, statusCode: 404);
+            if (response.Result == ServiceResult.BadRequest) return Problem(detail: response.Message, statusCode: 400);
+            if (response.Result == ServiceResult.Conflict) return Problem(detail: response.Message, statusCode: 409);
+
             return NoContent();
         }
 
@@ -61,8 +61,8 @@ namespace prjMeteoStyle.Controllers
         {
             var response = await _categoryService.DeleteAsync(id);
 
-            if (response.Result == ServiceResult.NotFound) return NotFound(response.Message);
-            if (response.Result == ServiceResult.Conflict) return Conflict(response.Message);
+            if (response.Result == ServiceResult.NotFound) return Problem(detail: response.Message, statusCode: 404);
+            if (response.Result == ServiceResult.Conflict) return Problem(detail: response.Message, statusCode: 409);
 
             return NoContent();
         }
