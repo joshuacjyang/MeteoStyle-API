@@ -16,7 +16,7 @@ namespace prjMeteoStyle.Services.Products
             _context = context;
         }
 
-        public async Task<PagedResultDto<ProductListDto>> GetAllProductsAsync(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice, int page, int pageSize)
+        public async Task<PagedResultDto<ProductListDto>> GetAllProductsAsync(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice, int page, int pageSize, string? keyword)
         {
             var query = _context.Products.Where(p => p.Status == "ON_SALE");
 
@@ -24,6 +24,10 @@ namespace prjMeteoStyle.Services.Products
             {
                 query = query.Where(p => p.CategoryId == categoryId
          || p.Category.ParentCategoryId == categoryId);
+            }
+            if (!string.IsNullOrWhiteSpace(keyword))
+            {
+                query = query.Where(p =>p.ProductName.Contains(keyword.Trim()));
             }
 
             if (temp != null)

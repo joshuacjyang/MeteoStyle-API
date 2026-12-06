@@ -6,7 +6,7 @@ namespace prjMeteoStyle.Services.Products
 {
     public interface IProductService
     {
-        Task<PagedResultDto<ProductListDto>> GetAllProductsAsync(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice, int page, int pageSize);
+        Task<PagedResultDto<ProductListDto>> GetAllProductsAsync(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice, int page, int pageSize, string? keyword);
         Task<ProductDetailDto?> GetProductByIdAsync(long id);
         Task<ServiceResult> UpdateThemesAsync(long id, ProductThemesUpdateDto dto);
     }
