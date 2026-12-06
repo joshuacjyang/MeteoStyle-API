@@ -3,7 +3,7 @@ using System.ComponentModel.DataAnnotations;
 
 namespace prjMeteoStyle.DTOs.Members;
 
-// Vue 登入表單送來的 JSON 欄位
+// Vue 登入表單送來的 JSON 欄位(init 在建立物件時可以填，建立後就不能再改。)
 public sealed class LoginMemberRequest
 {
     [Required(ErrorMessage = "請填電子郵件")]
@@ -15,6 +15,15 @@ public sealed class LoginMemberRequest
     public string Password { get; init; } = "";
 
     public bool Remember { get; init; }
+}
+
+//「忘記密碼」視窗所送來的Email欄位。
+public sealed class ForgotPasswordRequest
+{
+    [Required(ErrorMessage = "請填電子郵件")]
+    [EmailAddress(ErrorMessage = "請輸入有效的電子郵件")]
+    [StringLength(254)]
+    public string Email { get; init; } = "";
 }
 
 // 定義新增會員需要填寫的資料及檢查規則

@@ -87,6 +87,19 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         return Ok(ToMemberResponse(user));
     }
 
+    [HttpPost("forgot-password")]  //POST /api/members/forgot-password
+    public async Task<IActionResult> ForgotPassword(ForgotPasswordRequest request, CancellationToken cancellationToken)
+    {
+        string email = request.Email.Trim().ToLowerInvariant();
+
+        string? registeredEmail = await context.Users
+            .Where(user => user.Email == email && user.Status == "ACTIVE")
+            .Select(user => user.Email)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return NoContent();
+    }
+
     [Authorize]
     [HttpGet("me")]    // GET /api/members/me
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
