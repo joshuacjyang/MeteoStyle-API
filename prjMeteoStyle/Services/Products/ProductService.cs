@@ -16,7 +16,7 @@ namespace prjMeteoStyle.Services.Products
             _context = context;
         }
 
-        public async Task<PagedResultDto<ProductListDto>> GetAllProductsAsync(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice, int page, int pageSize, string? keyword, List<long>? brandIds)
+        public async Task<PagedResultDto<ProductListDto>> GetAllProductsAsync(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice, int page, int pageSize, string? keyword, List<long>? brandIds, long? themeId)
         {
             var query = _context.Products.Where(p => p.Status == "ON_SALE");
 
@@ -25,10 +25,15 @@ namespace prjMeteoStyle.Services.Products
                 query = query.Where(p => p.CategoryId == categoryId
          || p.Category.ParentCategoryId == categoryId);
             }
-            // 品牌：可以一次選好幾個（?brandIds=1&brandIds=3），商品的品牌在清單裡就留下
+           
             if (brandIds != null && brandIds.Count > 0)
             {
                 query = query.Where(p => brandIds.Contains(p.BrandId));
+            }
+
+            if (themeId != null)
+            {
+                query = query.Where(p => p.Themes.Any(t => t.ThemeId == themeId));
             }
             if (!string.IsNullOrWhiteSpace(keyword))
             {
