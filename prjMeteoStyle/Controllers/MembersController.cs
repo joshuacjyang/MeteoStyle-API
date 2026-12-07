@@ -21,6 +21,10 @@ using prjMeteoStyle.DTOs.Members;
 //使用 User 等資料庫模型
 using prjMeteoStyle.Models;
 
+//寄送電子郵件
+using System.Net;
+using System.Net.Mail;
+
 namespace prjMeteoStyle.Controllers;
 
 //告訴系統這是 Web API
@@ -88,14 +92,53 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     }
 
     [HttpPost("forgot-password")]  //POST /api/members/forgot-password
-    public async Task<IActionResult> ForgotPassword(ForgotPasswordRequest request, CancellationToken cancellationToken)
+    public async Task<IActionResult> ForgotPassword(
+        
+        ForgotPasswordRequest request,  // 會員輸入的電子郵件
+        [FromServices] IConfiguration configuration,   // 讀取 appsettings.json 或 secrets.json 的設定值
+        CancellationToken cancellationToken  // 取消請求的通知，避免在等待時程過久
+    )
     {
         string email = request.Email.Trim().ToLowerInvariant();
 
-        string? registeredEmail = await context.Users
+        //資料庫USERS資料表中找信箱一樣且帳號還在啟用中的人
+        var registeredMember = await context.Users
             .Where(user => user.Email == email && user.Status == "ACTIVE")
-            .Select(user => user.Email)
+            .Select(user => new{
+                user.Email,
+                Password = user.PasswordHash
+            })
             .SingleOrDefaultAsync(cancellationToken);
+
+        if (registeredMember is null || registeredMember.Password == DemoPasswordPlaceholder)
+        {
+            return NoContent();
+        }
+
+        //從Secrets.json中拿出系統用來寄信的 Gmail 帳號；如果忘記設定(??)，就立刻跳出警報喊停！
+        string senderEmail = configuration["Smtp:SenderEmail"]
+            ?? throw new InvalidOperationException("請先設定寄件 Gmail。");
+        //再從Secrets.json中拿出寄信專用的「應用程式密碼」；如果也沒設定(??)，一樣立刻跳出警報喊停！
+        string appPassword = configuration["Smtp:AppPassword"]
+            ?? throw new InvalidOperationException("請先設定 Gmail 應用程式密碼。");
+
+        // 使用"MailMessage"後面依序填上(寄件人、收件人、信件標題、信件內容)
+        using var message = new MailMessage(
+            senderEmail,  //string from(寄件人)
+            registeredMember.Email,  //string to(收件人)
+            "MeteoStyle穿搭｜會員密碼通知",  //string? subject(信件標題)
+           $"您好，您的會員密碼為：{registeredMember.Password}"  //string? body(信件內容)
+         );
+
+
+        // 使用 Gmail 的 SMTP 伺服器，連線埠號是 587，並啟用 SSL/TLS 加密
+        using var smtp = new SmtpClient("smtp.gmail.com", 587);  //SmtpClient 就是專門寄信的工具人，要給(SMTP 伺服器位址(如地址), SMTP 連線埠號(如地址中的幾號窗口))
+        smtp.EnableSsl = true;
+        smtp.Credentials = new NetworkCredential(senderEmail, appPassword);
+
+
+        // 叫郵差把信送出去，並等待郵差回報送信結果。cancellationToken 讓使用者可以在等待時按下「取消」。
+        await smtp.SendMailAsync(message, cancellationToken);
 
         return NoContent();
     }
