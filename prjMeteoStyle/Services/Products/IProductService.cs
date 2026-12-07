@@ -10,5 +10,5 @@ namespace prjMeteoStyle.Services.Products
         Task<ProductDetailDto?> GetProductByIdAsync(long id);
         Task<ServiceResult> UpdateThemesAsync(long id, ProductThemesUpdateDto dto);
         Task<ProductFilterOptionsDto> GetFilterOptionsAsync();
-    }
+     }
 }

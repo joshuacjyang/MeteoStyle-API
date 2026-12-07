@@ -5,6 +5,7 @@ using prjMeteoStyle.Services.Brands;
 using prjMeteoStyle.Services.Categories;
 using prjMeteoStyle.Services.Products;
 using prjMeteoStyle.Services.SizeCharts;
+using prjMeteoStyle.Services.Themes;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 var builder = WebApplication.CreateBuilder(args);
@@ -29,6 +30,7 @@ builder.Services.AddScoped<IBrandService, BrandService>();
 builder.Services.AddScoped<ICategoryService, CategoryService>();
 builder.Services.AddScoped<IProductService, ProductService>();
 builder.Services.AddScoped<ISizeChartService, SizeChartService>();
+builder.Services.AddScoped<IThemesService, ThemesService>();
 
 // ================================
 // 3. 註冊 Controller（含循環參考忽略）、HttpClient 與 OpenAPI
