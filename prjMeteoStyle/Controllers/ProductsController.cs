@@ -40,7 +40,7 @@ namespace prjMeteoStyle.Controllers
                 sizes: sizes);
             return Ok(products);
         }
-        [HttpGet("{id}")]
+        [HttpGet("{id:long}")]
 
         public async Task<IActionResult> GetProduct(long id)
         {
@@ -52,7 +52,7 @@ namespace prjMeteoStyle.Controllers
             return Ok(product);
         }
 
-        [HttpPut("{id}/themes")]
+        [HttpPut("{id:long}/themes")]
         public async Task<IActionResult> UpdateProductThemes(long id, ProductThemesUpdateDto dto)
         {
             var result = await _productservice.UpdateThemesAsync(id, dto);
@@ -65,6 +65,13 @@ namespace prjMeteoStyle.Controllers
                 return Problem(detail: "部分主題不存在", statusCode: 400);
             }
             return NoContent();
+        }
+
+        [HttpGet("filters")]
+        public async Task<IActionResult> GetFilterOptions()
+        {
+            var options = await _productservice.GetFilterOptionsAsync();
+            return Ok(options);
         }
     }
 

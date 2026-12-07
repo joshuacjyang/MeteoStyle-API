@@ -175,6 +175,27 @@ namespace prjMeteoStyle.Services.Products
             return product;
         }
 
+        public async Task<ProductFilterOptionsDto> GetFilterOptionsAsync()
+        {
+            var filtercolors = await _context.ProductVariants
+                         .Where(v => v.IsActive && v.Product.Status == "ON_SALE")    // 啟用的，而且商品上架中
+                         .Select(v =>v.Color)                 // 只拿顏色
+                         .Distinct()                          // 去掉重複
+                         .OrderBy(c => c)                     // 照名稱排序
+                         .ToListAsync();                      // 變成清單
+            var filtersizes = await _context.ProductVariants
+                         .Where(v => v.IsActive && v.Product.Status == "ON_SALE")    // 啟用的，而且商品上架中
+                         .Select(v => v.Size)                 // 只拿尺寸
+                         .Distinct()                          // 去掉重複
+                         .OrderBy(s => s)                     // 照名稱排序
+                         .ToListAsync();                      // 變成清單
+            return new ProductFilterOptionsDto
+            {
+                Colors = filtercolors,
+                Sizes = filtersizes
+            };
+        }
+
         public async Task<ServiceResult> UpdateThemesAsync(long id, ProductThemesUpdateDto dto)
         {
             var product = await _context.Products
