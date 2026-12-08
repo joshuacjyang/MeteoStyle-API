@@ -6,6 +6,7 @@ using prjMeteoStyle.Services.Community;
 namespace prjMeteoStyle.Controllers
 {
     // 前台：穿搭貼文（瀏覽不用登入；發文、按讚、檢舉要會員身分）
+    [CommunityIdentity]
     [Route("api/outfits")]
     [ApiController]
     public class OutfitsController : ControllerBase
@@ -23,12 +24,13 @@ namespace prjMeteoStyle.Controllers
         [HttpGet]
         public async Task<ActionResult<PagedResult<OutfitCardDto>>> GetOutfits(
             [FromQuery] long? themeId,
+            [FromQuery] long? productId,
             [FromQuery][AllowedValues(null, "", "WORK", "DATE", "OUTING", "DAILY", "SPORT", "FORMAL")] string? occasion,
             [FromQuery][AllowedValues(null, "", "latest", "popular")] string? sort,
             [FromQuery] int page = 1,
             [FromQuery] int pageSize = 12)
         {
-            return await _outfitService.GetPublishedAsync(themeId, occasion, sort, page, pageSize);
+            return await _outfitService.GetPublishedAsync(themeId, occasion, sort, page, pageSize, productId);
         }
 
         // 單篇。已發布的大家都看得到；未發布的只有作者看得到

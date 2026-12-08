@@ -10,7 +10,7 @@ namespace prjMeteoStyle.Services.Community
     public interface IOutfitService
     {
         // 前台
-        Task<PagedResult<OutfitCardDto>> GetPublishedAsync(long? themeId, string? occasion, string? sort, int page, int pageSize);
+        Task<PagedResult<OutfitCardDto>> GetPublishedAsync(long? themeId, string? occasion, string? sort, int page, int pageSize, long? productId = null);
         Task<CommunityResult<OutfitDetailDto>> GetDetailAsync(long id);
         Task<CommunityResult<PagedResult<OutfitCardDto>>> GetMineAsync(string? status, int page, int pageSize);
         Task<CommunityResult<OutfitDetailDto>> CreateDraftAsync(OutfitSaveDto dto);
@@ -56,13 +56,15 @@ namespace prjMeteoStyle.Services.Community
         // ================================
 
         public async Task<PagedResult<OutfitCardDto>> GetPublishedAsync(
-            long? themeId, string? occasion, string? sort, int page, int pageSize)
+            long? themeId, string? occasion, string? sort, int page, int pageSize, long? productId = null)
         {
             var query = _context.OutfitPosts.AsNoTracking()
                 .Where(p => p.Status == Published && p.DeletedAt == null);
 
             if (themeId != null) query = query.Where(p => p.ThemeId == themeId);
             if (!string.IsNullOrWhiteSpace(occasion)) query = query.Where(p => p.Occasion == occasion);
+            // 商品頁「穿這件的人」：有標到這件商品的貼文
+            if (productId != null) query = query.Where(p => p.OutfitItems.Any(i => i.ProductId == productId));
 
             query = sort == "popular"
                 ? query.OrderByDescending(p => p.LikeCount).ThenByDescending(p => p.PublishedAt).ThenByDescending(p => p.OutfitId)

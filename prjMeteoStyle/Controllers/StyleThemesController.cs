@@ -5,6 +5,7 @@ using prjMeteoStyle.Services.Community;
 namespace prjMeteoStyle.Controllers
 {
     // 前台：風格主題（不用登入）
+    [CommunityIdentity]
     [Route("api/style-themes")]
     [ApiController]
     public class StyleThemesController : ControllerBase
@@ -25,6 +26,7 @@ namespace prjMeteoStyle.Controllers
     }
 
     // 後台：風格主題管理
+    [CommunityIdentity]
     [Route("api/admin/style-themes")]
     [ApiController]
     public class AdminStyleThemesController : ControllerBase

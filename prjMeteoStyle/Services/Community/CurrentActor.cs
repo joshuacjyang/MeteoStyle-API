@@ -10,8 +10,9 @@ namespace prjMeteoStyle.Services.Community
     }
 
     // 身分來源：
-    // 1. 正式：組長 dev 分支的 JWT，sub 為 "member:{user_id}" 或 "backoffice:{admin_id}"。
-    //    JWT 合進來以後，這裡不用改就能讀到。
+    // 1. 正式：組長的會員 JWT（POST /api/members/jwt/token 發的），sub 就是會員編號（純數字）。
+    //    社群的 Controller 掛了 [CommunityIdentity]，會先用 "Bearer" scheme 驗證 JWT 再建立這個物件。
+    //    也認 "member:{user_id}"、"backoffice:{admin_id}" 這種有前綴的寫法（組長 dev 分支的 AuthService 格式）。
     // 2. 本機測試（README 第 13 節允許的「測試 ID 僅限本機」）：
     //    只有 Development 環境、而且設定 Community:DevIdentity:Enabled = true 時，
     //    才讀 X-Dev-Member-Id / X-Dev-Admin-Id 標頭。預設關閉；JWT 上線後整段刪掉即可。
@@ -33,6 +34,12 @@ namespace prjMeteoStyle.Services.Community
                       ?? http.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
             if (http.User.Identity?.IsAuthenticated == true && sub != null)
             {
+                // 純數字：組長會員 JWT 的寫法，一律當會員
+                if (long.TryParse(sub, out var plainId) && plainId > 0)
+                {
+                    MemberId = plainId;
+                    return;
+                }
                 MemberId = ParseId(sub, MemberPrefix);
                 AdminId = ParseId(sub, BackOfficePrefix);
                 return;

@@ -11,6 +11,7 @@ namespace prjMeteoStyle.Services.Community
             services.AddScoped<IStyleThemeService, StyleThemeService>();
             services.AddScoped<IOutfitService, OutfitService>();
             services.AddScoped<IOutfitReportService, OutfitReportService>();
+            services.AddSingleton<OutfitImageStore>();
             return services;
         }
     }

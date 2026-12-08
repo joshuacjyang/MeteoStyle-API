@@ -6,6 +6,7 @@ using prjMeteoStyle.Services.Community;
 namespace prjMeteoStyle.Controllers
 {
     // 後台：穿搭貼文管理（審核、官方貼文、隱藏、刪除）
+    [CommunityIdentity]
     [Route("api/admin/outfits")]
     [ApiController]
     public class AdminOutfitsController : ControllerBase
@@ -72,6 +73,7 @@ namespace prjMeteoStyle.Controllers
     }
 
     // 後台：檢舉處理
+    [CommunityIdentity]
     [Route("api/admin/outfit-reports")]
     [ApiController]
     public class AdminOutfitReportsController : ControllerBase
