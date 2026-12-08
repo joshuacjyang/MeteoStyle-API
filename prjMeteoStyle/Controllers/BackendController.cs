@@ -1028,15 +1028,33 @@ namespace prjMeteoStyle.Controllers
                 return BadRequest(new { success = false, message = "請選擇所屬商品主檔" });
 
             string rawSku = !string.IsNullOrWhiteSpace(dto.SkuCode) ? dto.SkuCode : (dto.Sku ?? string.Empty);
+            string finalSku = string.IsNullOrWhiteSpace(rawSku)
+                ? $"SKU-{dto.ProductId}-{Random.Shared.Next(100, 999)}"
+                : rawSku.Trim();
+            string finalColor = string.IsNullOrWhiteSpace(dto.Color) ? "單一色" : dto.Color.Trim();
+            string finalSize = string.IsNullOrWhiteSpace(dto.Size) ? "F" : dto.Size.Trim();
+
+            // 1. 檢查 SKU 貨號是否重複
+            bool isDuplicateSku = await _db.ProductVariants
+                .AnyAsync(v => v.Sku.ToLower() == finalSku.ToLower());
+            if (isDuplicateSku)
+                return BadRequest(new { success = false, message = $"重複的貨號 (SKU)：「{finalSku}」已存在，請勿重複新增！" });
+
+            // 2. 檢查同一商品下是否已有相同「顏色 + 尺寸」組合
+            bool isDuplicateSpec = await _db.ProductVariants
+                .AnyAsync(v =>
+                    v.ProductId == dto.ProductId &&
+                    v.Color.ToLower() == finalColor.ToLower() &&
+                    v.Size.ToLower() == finalSize.ToLower());
+            if (isDuplicateSpec)
+                return BadRequest(new { success = false, message = $"該商品已存在「{finalColor} / {finalSize}」規格，無法重複新增！" });
 
             var variant = new ProductVariant
             {
                 ProductId = dto.ProductId,
-                Sku = string.IsNullOrWhiteSpace(rawSku)
-                    ? $"SKU-{dto.ProductId}-{Random.Shared.Next(100, 999)}"
-                    : rawSku.Trim(),
-                Color = dto.Color.Trim(),
-                Size = dto.Size.Trim(),
+                Sku = finalSku,
+                Color = finalColor,
+                Size = finalSize,
                 IsActive = dto.IsActive
             };
 
