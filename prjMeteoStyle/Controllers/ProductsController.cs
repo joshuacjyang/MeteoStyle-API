@@ -14,8 +14,22 @@ namespace prjMeteoStyle.Controllers
     public class ProductsController : ControllerBase
     {
         private readonly IProductService _productservice;
-        public ProductsController(IProductService productservice)
-        { _productservice = productservice; }
+        // 新增、修改、刪除另外放一個 Service，查詢的 ProductService 才不會越來越長
+        private readonly IProductManageService _manageService;
+        public ProductsController(IProductService productservice, IProductManageService manageService)
+        {
+            _productservice = productservice;
+            _manageService = manageService;
+        }
+
+        // Service 回傳的結果 → HTTP 狀態碼（新增、修改、刪除共用）
+        private IActionResult? ToProblem(ServiceResponse<long> result) => result.Result switch
+        {
+            ServiceResult.NotFound => Problem(detail: result.Message, statusCode: 404),
+            ServiceResult.BadRequest => Problem(detail: result.Message, statusCode: 400),
+            ServiceResult.Conflict => Problem(detail: result.Message, statusCode: 409),
+            _ => null
+        };
 
         [HttpGet]
         public async Task<IActionResult> GetProducts(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice, string? keyword, [FromQuery] List<long>? brandIds, [FromQuery] List<string>? colors, [FromQuery] List<string>? sizes, long? themeId, [FromQuery] List<long>? ids, int page = 1, int pageSize = 12)
@@ -78,6 +92,67 @@ namespace prjMeteoStyle.Controllers
         {
             var options = await _productservice.GetFilterOptionsAsync();
             return Ok(options);
+        }
+
+        // ================================
+        // 後台：商品的新增、修改、刪除
+        // ================================
+
+        // POST /api/products
+        [HttpPost]
+        public async Task<IActionResult> CreateProduct(ProductSaveDto dto)
+        {
+            var result = await _manageService.CreateProductAsync(dto);
+            var problem = ToProblem(result);
+            if (problem != null) return problem;
+            // 201，Location 指向商品詳細。注意：商品詳細只查上架中的，新商品預設 PENDING 時打開會是 404
+            return CreatedAtAction(nameof(GetProduct), new { id = result.Data }, new { productId = result.Data });
+        }
+
+        // PUT /api/products/5
+        [HttpPut("{id:long}")]
+        public async Task<IActionResult> UpdateProduct(long id, ProductSaveDto dto)
+        {
+            var result = await _manageService.UpdateProductAsync(id, dto);
+            return ToProblem(result) ?? NoContent();
+        }
+
+        // DELETE /api/products/5
+        [HttpDelete("{id:long}")]
+        public async Task<IActionResult> DeleteProduct(long id)
+        {
+            var result = await _manageService.DeleteProductAsync(id);
+            return ToProblem(result) ?? NoContent();
+        }
+
+        // ================================
+        // 後台：規格的新增、修改、刪除（規格一定屬於某件商品，所以網址掛在商品底下）
+        // ================================
+
+        // POST /api/products/5/variants
+        [HttpPost("{productId:long}/variants")]
+        public async Task<IActionResult> CreateVariant(long productId, ProductVariantSaveDto dto)
+        {
+            var result = await _manageService.CreateVariantAsync(productId, dto);
+            var problem = ToProblem(result);
+            if (problem != null) return problem;
+            return CreatedAtAction(nameof(GetProduct), new { id = productId }, new { variantId = result.Data });
+        }
+
+        // PUT /api/products/5/variants/12
+        [HttpPut("{productId:long}/variants/{variantId:long}")]
+        public async Task<IActionResult> UpdateVariant(long productId, long variantId, ProductVariantSaveDto dto)
+        {
+            var result = await _manageService.UpdateVariantAsync(productId, variantId, dto);
+            return ToProblem(result) ?? NoContent();
+        }
+
+        // DELETE /api/products/5/variants/12
+        [HttpDelete("{productId:long}/variants/{variantId:long}")]
+        public async Task<IActionResult> DeleteVariant(long productId, long variantId)
+        {
+            var result = await _manageService.DeleteVariantAsync(productId, variantId);
+            return ToProblem(result) ?? NoContent();
         }
     }
 

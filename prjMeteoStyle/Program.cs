@@ -29,6 +29,7 @@ builder.Services.AddDbContext<MeteoStyleContext>(options =>
 builder.Services.AddScoped<IBrandService, BrandService>();
 builder.Services.AddScoped<ICategoryService, CategoryService>();
 builder.Services.AddScoped<IProductService, ProductService>();
+builder.Services.AddScoped<IProductManageService, ProductManageService>();
 builder.Services.AddScoped<ISizeChartService, SizeChartService>();
 builder.Services.AddScoped<IThemesService, ThemesService>();
 
