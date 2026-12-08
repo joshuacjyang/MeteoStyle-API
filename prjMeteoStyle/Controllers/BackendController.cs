@@ -985,6 +985,7 @@ namespace prjMeteoStyle.Controllers
         [HttpDelete("products/{id}")]
         public async Task<IActionResult> DeleteProduct(long id)
         {
+            using var tx = await _db.Database.BeginTransactionAsync();
             try
             {
                 var p = await _db.Products
@@ -992,18 +993,34 @@ namespace prjMeteoStyle.Controllers
                     .FirstOrDefaultAsync(x => x.ProductId == id);
                 if (p == null) return NotFound(new { success = false, message = "找不到該商品" });
 
+                var variantIds = p.ProductVariants.Select(v => v.VariantId).ToList();
+                if (variantIds.Count > 0)
+                {
+                    var relatedInventories = await _db.Inventories
+                        .Where(i => variantIds.Contains(i.VariantId))
+                        .ToListAsync();
+                    _db.Inventories.RemoveRange(relatedInventories);
+
+                    var relatedPoDetails = await _db.PurchaseOrderDetails
+                        .Where(d => variantIds.Contains(d.VariantId))
+                        .ToListAsync();
+                    _db.PurchaseOrderDetails.RemoveRange(relatedPoDetails);
+                }
+
                 _db.ProductVariants.RemoveRange(p.ProductVariants);
                 _db.Products.Remove(p);
                 await _db.SaveChangesAsync();
-                return Ok(new { success = true, message = "商品主檔已刪除" });
+                await tx.CommitAsync();
+
+                return Ok(new { success = true, message = $"商品「{p.ProductName}」及其關聯規格、庫存與進貨明細已一併刪除" });
             }
             catch (Exception ex)
             {
+                await tx.RollbackAsync();
                 var realError = ex.InnerException?.Message ?? ex.Message;
-                return BadRequest(new { success = false, message = $"無法刪除：該商品仍有庫存或進貨單明細關聯（{realError}）" });
+                return BadRequest(new { success = false, message = $"無法刪除：{realError}" });
             }
         }
-
         [HttpPost("variants")]
         public async Task<IActionResult> CreateVariant([FromBody] CreateVariantDto dto)
         {
