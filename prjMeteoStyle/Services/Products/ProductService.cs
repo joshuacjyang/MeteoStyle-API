@@ -79,6 +79,15 @@ namespace prjMeteoStyle.Services.Products
             {
                 query = query.OrderByDescending(p => p.SalePrice != null ? p.SalePrice : p.BasePrice);
             }
+            else if (sort == "popular")
+            {
+                var soldStatuses = new List<string> { "PAID", "SHIPPING", "COMPLETED" };
+                query = query
+                .OrderByDescending(p => _context.OrderItems
+                    .Where(oi => oi.ProductId == p.ProductId && soldStatuses.Contains(oi.Order.Status))
+                    .Sum(oi => oi.Quantity))
+                .ThenByDescending(p => p.CreatedAt);
+            }
             else
             {
                 query = query.OrderByDescending(p => p.CreatedAt);
