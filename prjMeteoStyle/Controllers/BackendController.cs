@@ -1175,16 +1175,16 @@ namespace prjMeteoStyle.Controllers
 
         private static string NormalizeEmployeeRole(string? rawRole)
         {
-            if (string.IsNullOrWhiteSpace(rawRole)) return "BUYER";
+            if (string.IsNullOrWhiteSpace(rawRole)) return "STAFF";
 
             var trimmed = rawRole.Trim();
-            return trimmed switch
+            return trimmed.ToUpperInvariant() switch
             {
-                "採購專員" or "採購" => "BUYER",
-                "倉管主管" or "倉管" or "庫存管理員" => "WAREHOUSE_MANAGER",
-                "系統管理員" or "管理員" or "主管" => "ADMIN",
-                "一般專員" or "員工" or "門市人員" => "STAFF",
-                _ => trimmed.ToUpperInvariant()
+                "BUYER" or "採購專員" or "採購" => "BUYER",
+                "WAREHOUSE_MANAGER" or "倉管主管" or "倉管" or "庫存管理員" => "WAREHOUSE_MANAGER",
+                "ADMIN" or "系統管理員" or "管理員" or "主管" => "ADMIN",
+                "STAFF" or "一般專員" or "員工" or "門市人員" => "STAFF",
+                _ => "STAFF" // 任何其他自訂新職稱，安全對應為 STAFF 寫入資料庫，不觸發 CHECK 衝突
             };
         }
 
