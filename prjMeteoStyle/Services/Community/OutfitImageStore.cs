@@ -5,13 +5,22 @@ namespace prjMeteoStyle.Services.Community
     // 穿搭照片的存放：寫法照組長的會員大頭貼（存在 wwwroot 底下、檔名用 GUID、由 API 端點讀出來），
     // 不依賴 UseStaticFiles，所以 Program.cs 不用改。
     //
-    // - 存放位置：{ContentRoot}/wwwroot/outfit-images/{32 位 GUID}.{jpg|png|webp}
+    // - 存放位置：{ContentRoot}/wwwroot/outfit-images/{上傳者}-{32 位 GUID}.{jpg|png|webp}
+    //   上傳者是 m{會員編號} 或 a{後台編號}：資料庫沒有記上傳者的欄位，所以記在檔名，存貼文時用來檢查是不是自己上傳的
     // - 對外網址：/api/outfits/images/{檔名}（資料庫的 OUTFIT_IMAGES.image_url 存的就是這個）
     // - 只看檔案開頭的位元組判斷格式，使用者給的檔名與 Content-Type 都不採用
     public partial class OutfitImageStore
     {
         public const long MaxBytes = 5 * 1024 * 1024;
         public const string UrlPrefix = "/api/outfits/images/";
+
+        public static string MemberTag(long memberId) => $"m{memberId}";
+        public static string AdminTag(long adminId) => $"a{adminId}";
+
+        // 網址是不是這個上傳者上傳的照片
+        public static bool IsOwnedBy(string url, string ownerTag) =>
+            url.StartsWith(UrlPrefix + ownerTag + "-", StringComparison.Ordinal)
+            && FileNamePattern().IsMatch(url[UrlPrefix.Length..]);
 
         private readonly string _folder;
 
@@ -21,7 +30,7 @@ namespace prjMeteoStyle.Services.Community
         }
 
         // 驗證並存檔，成功回傳對外網址；失敗回傳中文錯誤訊息
-        public async Task<(string? Url, string? Error)> SaveAsync(IFormFile file, CancellationToken cancellationToken)
+        public async Task<(string? Url, string? Error)> SaveAsync(IFormFile file, string ownerTag, CancellationToken cancellationToken)
         {
             if (file.Length == 0) return (null, "照片是空的，請重新選擇");
             if (file.Length > MaxBytes) return (null, "照片不能超過 5 MB");
@@ -37,7 +46,7 @@ namespace prjMeteoStyle.Services.Community
             if (extension == null) return (null, "只能上傳 JPG、PNG 或 WebP 照片");
 
             Directory.CreateDirectory(_folder);
-            var fileName = $"{Guid.NewGuid():N}{extension}";
+            var fileName = $"{ownerTag}-{Guid.NewGuid():N}{extension}";
             var path = Path.Combine(_folder, fileName);
             var saved = false;
             try
@@ -81,7 +90,7 @@ namespace prjMeteoStyle.Services.Community
             return null;
         }
 
-        [GeneratedRegex(@"^[0-9a-f]{32}\.(jpg|png|webp)$")]
+        [GeneratedRegex(@"^[ma][1-9][0-9]{0,18}-[0-9a-f]{32}\.(jpg|png|webp)$")]
         private static partial Regex FileNamePattern();
     }
 }

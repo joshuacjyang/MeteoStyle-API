@@ -122,7 +122,7 @@ namespace prjMeteoStyle.Services.Community
             var member = await _guard.RequireActiveMemberAsync();
             if (!member.IsSuccess) return CommunityResult<OutfitDetailDto>.From(member);
 
-            var invalid = await ValidateAsync(dto, requireImage: false);
+            var invalid = await ValidateAsync(dto, requireImage: false, OutfitImageStore.MemberTag(member.Value));
             if (invalid != null) return CommunityResult<OutfitDetailDto>.From(invalid);
 
             var post = new OutfitPost
@@ -155,7 +155,7 @@ namespace prjMeteoStyle.Services.Community
             if (post.Status != Draft && post.Status != Rejected)
                 return CommunityResult.Fail(CommunityStatus.Conflict, "NOT_EDITABLE", "只有草稿或被退回的貼文可以修改");
 
-            var invalid = await ValidateAsync(dto, requireImage: false);
+            var invalid = await ValidateAsync(dto, requireImage: false, OutfitImageStore.MemberTag(member.Value));
             if (invalid != null) return invalid;
 
             // 先刪單品再刪圖片（單品指向圖片），再寫入新內容；兩步包在同一個交易
@@ -323,7 +323,7 @@ namespace prjMeteoStyle.Services.Community
             var admin = await _guard.RequireActiveAdminAsync();
             if (!admin.IsSuccess) return CommunityResult<OutfitDetailDto>.From(admin);
 
-            var invalid = await ValidateAsync(dto, requireImage: true);
+            var invalid = await ValidateAsync(dto, requireImage: true, OutfitImageStore.AdminTag(admin.Value));
             if (invalid != null) return CommunityResult<OutfitDetailDto>.From(invalid);
 
             var now = DateTime.UtcNow;
@@ -434,7 +434,8 @@ namespace prjMeteoStyle.Services.Community
         // ================================
 
         // DataAnnotations 擋不到的規則；全部通過回 null
-        private async Task<CommunityResult?> ValidateAsync(OutfitSaveDto dto, bool requireImage)
+        // ownerTag：目前這個人上傳的照片檔名開頭（會員 m{id}、後台 a{id}），見 OutfitImageStore
+        private async Task<CommunityResult?> ValidateAsync(OutfitSaveDto dto, bool requireImage, string ownerTag)
         {
             CommunityResult Invalid(string code, string message) =>
                 CommunityResult.Fail(CommunityStatus.Invalid, code, message);
@@ -450,6 +451,20 @@ namespace prjMeteoStyle.Services.Community
                 return Invalid("TOO_MANY_ITEMS", $"單品最多 {MaxItemsPerPost} 件");
             if (dto.Images.Any(i => string.IsNullOrWhiteSpace(i.ImageUrl)))
                 return Invalid("IMAGE_URL_REQUIRED", "照片網址不能空白");
+            // 只收站內路徑（上傳端點回傳的 /api/outfits/images/...，或站內既有的 / 開頭路徑）。
+            // 外部網址會讓看貼文的人去別的網站載圖（洩漏 IP），也可能讓後台帶著身分去抓別人的網址
+            if (dto.Images.Any(i => !IsSitePath(i.ImageUrl.Trim())))
+                return Invalid("IMAGE_URL_INVALID", "照片要用本站上傳的照片");
+            // 上傳的照片只能用自己上傳的：不然別人可以把被隱藏貼文的照片網址放進自己的貼文，讓它重新公開。
+            // 會員只能用自己上傳的；後台另外可以用站內既有的路徑（例如示範資料的 /assets/...）
+            var isAdmin = ownerTag.StartsWith('a');
+            foreach (var image in dto.Images)
+            {
+                var url = image.ImageUrl.Trim();
+                var uploaded = url.StartsWith(OutfitImageStore.UrlPrefix, StringComparison.Ordinal);
+                if (uploaded ? !OutfitImageStore.IsOwnedBy(url, ownerTag) : !isAdmin)
+                    return Invalid("IMAGE_NOT_OWNED", "只能使用自己上傳的照片");
+            }
 
             for (var n = 0; n < dto.Items.Count; n++)
             {
@@ -533,6 +548,10 @@ namespace prjMeteoStyle.Services.Community
         }
 
         private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+        // 站內路徑：/ 開頭，但不是 //（那是外部網址的寫法），也不能有反斜線
+        private static bool IsSitePath(string url) =>
+            url.StartsWith('/') && !url.StartsWith("//", StringComparison.Ordinal) && !url.Contains('\\');
 
         private async Task<PagedResult<OutfitCardDto>> PageAsync(
             IQueryable<OutfitPost> query, int page, int pageSize, long? memberId, bool includePrivate)

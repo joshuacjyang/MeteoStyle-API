@@ -35,7 +35,7 @@ namespace prjMeteoStyle.Controllers
         {
             var actor = await _guard.RequireActiveMemberAsync();
             if (!actor.IsSuccess) return this.ToError(actor);
-            return await SaveAsync(HttpContext.RequestAborted);
+            return await SaveAsync(OutfitImageStore.MemberTag(actor.Value), HttpContext.RequestAborted);
         }
 
         // 後台上傳（官方貼文用）：POST /api/admin/outfits/images，表單欄位 image
@@ -45,7 +45,7 @@ namespace prjMeteoStyle.Controllers
         {
             var actor = await _guard.RequireActiveAdminAsync();
             if (!actor.IsSuccess) return this.ToError(actor);
-            return await SaveAsync(HttpContext.RequestAborted);
+            return await SaveAsync(OutfitImageStore.AdminTag(actor.Value), HttpContext.RequestAborted);
         }
 
         // 讀照片：GET /api/outfits/images/{檔名}。看得到的人跟看得到貼文的人一樣：
@@ -80,7 +80,7 @@ namespace prjMeteoStyle.Controllers
             return PhysicalFile(found.Value.Path, found.Value.ContentType);
         }
 
-        private async Task<IActionResult> SaveAsync(CancellationToken cancellationToken)
+        private async Task<IActionResult> SaveAsync(string ownerTag, CancellationToken cancellationToken)
         {
             if (!Request.HasFormContentType || Request.ContentType?.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase) != true)
                 return Error(StatusCodes.Status415UnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "請用 multipart/form-data 上傳照片");
@@ -102,7 +102,7 @@ namespace prjMeteoStyle.Controllers
             if (files.Count != 1 || form.Files.Count != 1)
                 return Error(StatusCodes.Status400BadRequest, "IMAGE_REQUIRED", "請一次上傳一張照片（欄位名稱 image）");
 
-            var (url, error) = await _store.SaveAsync(files[0], cancellationToken);
+            var (url, error) = await _store.SaveAsync(files[0], ownerTag, cancellationToken);
             if (url == null)
             {
                 var status = files[0].Length > OutfitImageStore.MaxBytes ? StatusCodes.Status413PayloadTooLarge : StatusCodes.Status400BadRequest;
