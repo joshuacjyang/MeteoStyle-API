@@ -18,12 +18,17 @@ namespace prjMeteoStyle.Controllers
         { _productservice = productservice; }
 
         [HttpGet]
-        public async Task<IActionResult> GetProducts(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice, string? keyword, [FromQuery] List<long>? brandIds, [FromQuery] List<string>? colors, [FromQuery] List<string>? sizes, long? themeId, int page = 1, int pageSize = 12)
+        public async Task<IActionResult> GetProducts(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice, string? keyword, [FromQuery] List<long>? brandIds, [FromQuery] List<string>? colors, [FromQuery] List<string>? sizes, long? themeId, [FromQuery] List<long>? ids, int page = 1, int pageSize = 12)
         {
             if (page < 1 || pageSize < 1 || pageSize > 50)
             {
                 return Problem(detail: "頁碼必須大於等於 1，每頁項目數必須介於 1 到 50", statusCode: 400);
             }
+            if (ids != null && ids.Count > 50)
+            {
+                return Problem(detail: "選取的商品數量不能超過 50", statusCode: 400);
+            }
+
             // 用具名引數：每個值都寫明要給哪個參數，順序寫錯也不會傳錯
             var products = await _productservice.GetAllProductsAsync(
                 categoryId: categoryId,
@@ -37,7 +42,8 @@ namespace prjMeteoStyle.Controllers
                 brandIds: brandIds,
                 themeId: themeId,
                 colors: colors,
-                sizes: sizes);
+                sizes: sizes,
+                ids: ids);
             return Ok(products);
         }
         [HttpGet("{id:long}")]

@@ -16,7 +16,7 @@ namespace prjMeteoStyle.Services.Products
             _context = context;
         }
 
-        public async Task<PagedResultDto<ProductListDto>> GetAllProductsAsync(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice, int page, int pageSize, string? keyword, List<long>? brandIds, long? themeId, List<string>? colors, List<string>? sizes)
+        public async Task<PagedResultDto<ProductListDto>> GetAllProductsAsync(long? categoryId, int? temp, string? sort, decimal? minPrice, decimal? maxPrice, int page, int pageSize, string? keyword, List<long>? brandIds, long? themeId, List<string>? colors, List<string>? sizes, List<long>? ids)
         {
             var query = _context.Products.Where(p => p.Status == "ON_SALE");
 
@@ -43,6 +43,11 @@ namespace prjMeteoStyle.Services.Products
             if (sizes != null && sizes.Count > 0)
             {
                 query = query.Where(p => p.ProductVariants.Any(v => sizes.Contains(v.Size) && v.IsActive));
+            }
+
+            if (ids != null && ids.Count > 0)
+            {
+                query = query.Where(p => ids.Contains(p.ProductId));
             }
 
             if (!string.IsNullOrWhiteSpace(keyword))
@@ -78,7 +83,10 @@ namespace prjMeteoStyle.Services.Products
             {
                 query = query.OrderByDescending(p => p.CreatedAt);
             }
-            query = query.Skip((page - 1) * pageSize).Take(pageSize);
+            if (ids == null|| ids.Count == 0)
+            {
+                query = query.Skip((page - 1) * pageSize).Take(pageSize);
+            }
             var products = await query
                                      .Select(p => new ProductListDto
                                      {
