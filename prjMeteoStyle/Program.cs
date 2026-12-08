@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Tokens;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using prjMeteoStyle.Data;
@@ -7,7 +9,7 @@ using prjMeteoStyle.Services.Brands;
 var builder = WebApplication.CreateBuilder(args);
 
 // ================================
-// 1. 取得資料庫連線字串
+// 取得資料庫連線字串
 // ================================
 var connectionString =
     builder.Configuration.GetConnectionString("MeteoStyle");
@@ -18,14 +20,14 @@ if (string.IsNullOrWhiteSpace(connectionString))
 }
 
 // ================================
-// 2. 註冊資料庫服務（DI）
+// 註冊資料庫服務（DI）
 // ================================
 builder.Services.AddDbContext<MeteoStyleContext>(options =>
     options.UseSqlServer(connectionString));
 builder.Services.AddScoped<IBrandService, BrandService>();
 
 // ================================
-// 3. 註冊 Controller（含循環參考忽略）、HttpClient 與 OpenAPI
+// 註冊 Controller（含循環參考忽略）、HttpClient 與 OpenAPI
 // ================================
 builder.Services.AddControllers()
     .AddJsonOptions(options =>
@@ -61,8 +63,41 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.ExpireTimeSpan = TimeSpan.FromHours(8);
     });
 
+//===============================
+// 註冊 JWT 驗證，預設驗證方式仍使用上面設定的會員 Cookie。
+//===============================
+builder.Services.AddAuthentication().AddJwtBearer(options =>
+    {
+        // 保留 JWT 欄位原本的名稱，例如存放會員編號的 sub。
+        options.MapInboundClaims = false;
+
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = "MeteoStyle.MemberJwt",
+            ValidateAudience = true,
+            ValidAudience = "MeteoStyle.MemberApi",
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.Zero,
+            ValidateIssuerSigningKey = true,
+            ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 }
+        };
+
+        // 開發環境才使用我們剛才存入 User Secrets 的簽章金鑰。
+        if (builder.Environment.IsDevelopment())
+        {
+            string? signingKey = builder.Configuration["Jwt:SigningKey"];
+
+            if (!string.IsNullOrWhiteSpace(signingKey))
+            {
+                options.TokenValidationParameters.IssuerSigningKey =
+                    new SymmetricSecurityKey(Convert.FromBase64String(signingKey));
+            }
+        }
+    });
+
 // ================================
-// 4. 設定 CORS
+// 設定 CORS
 // ================================
 var allowedOrigins = builder.Configuration
     .GetSection("Cors:AllowedOrigins")
