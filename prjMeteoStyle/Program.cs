@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using prjMeteoStyle.Data;
 using prjMeteoStyle.Services.Brands;
+using prjMeteoStyle.Services.Community;
 using prjMeteoStyle.Services.Carts;
 using prjMeteoStyle.Services.Categories;
 using prjMeteoStyle.Services.Products;
@@ -33,6 +34,7 @@ if (string.IsNullOrWhiteSpace(connectionString))
 builder.Services.AddDbContext<MeteoStyleContext>(options =>
     options.UseSqlServer(connectionString));
 builder.Services.AddScoped<IBrandService, BrandService>();
+builder.Services.AddCommunity(); // 社群模組（HCJ），註冊內容見 Services/Community/CommunityServiceCollectionExtensions.cs
 builder.Services.AddScoped<ICategoryService, CategoryService>();
 builder.Services.AddScoped<IProductService, ProductService>();
 builder.Services.AddScoped<IProductManageService, ProductManageService>();
