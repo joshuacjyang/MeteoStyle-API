@@ -109,9 +109,19 @@ namespace prjMeteoStyle.Services.Community
         {
             var legacy = Path.Combine(_folder, fileName);
             var target = Path.Combine(_folder, ToDiskName(fileName));
-            if (!File.Exists(legacy) || File.Exists(target)) return false;
+            if (!File.Exists(legacy)) return false;
             try
             {
+                if (File.Exists(target))
+                {
+                    // 新舊檔名同時存在（例如改名後又把舊檔複製回來）：舊檔不能留在可直接下載的名字上。
+                    // 內容一樣就刪掉舊檔；不一樣就改成另一個沒有副檔名的名字留著，不丟資料。
+                    if (File.ReadAllBytes(legacy).AsSpan().SequenceEqual(File.ReadAllBytes(target)))
+                        File.Delete(legacy);
+                    else
+                        File.Move(legacy, $"{target}_conflict-{Guid.NewGuid():N}");
+                    return true;
+                }
                 File.Move(legacy, target);
                 return true;
             }
