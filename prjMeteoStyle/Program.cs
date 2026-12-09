@@ -2,6 +2,7 @@
 using Microsoft.EntityFrameworkCore;
 using prjMeteoStyle.Data;
 using prjMeteoStyle.Services.Brands;
+using prjMeteoStyle.Services.Carts;
 using prjMeteoStyle.Services.Categories;
 using prjMeteoStyle.Services.Products;
 using prjMeteoStyle.Services.SizeCharts;
@@ -32,6 +33,7 @@ builder.Services.AddScoped<IProductService, ProductService>();
 builder.Services.AddScoped<IProductManageService, ProductManageService>();
 builder.Services.AddScoped<ISizeChartService, SizeChartService>();
 builder.Services.AddScoped<IThemesService, ThemesService>();
+builder.Services.AddScoped<ICartService, CartService>();
 
 // ================================
 // 3. 註冊 Controller（含循環參考忽略）、HttpClient 與 OpenAPI
