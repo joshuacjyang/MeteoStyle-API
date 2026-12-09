@@ -7,6 +7,7 @@ using prjMeteoStyle.Services.Brands;
 using prjMeteoStyle.Services.Carts;
 using prjMeteoStyle.Services.Categories;
 using prjMeteoStyle.Services.Community;
+using prjMeteoStyle.Services.Favorites;
 using prjMeteoStyle.Services.Products;
 using prjMeteoStyle.Services.SizeCharts;
 using prjMeteoStyle.Services.Themes;
@@ -38,6 +39,7 @@ builder.Services.AddScoped<IProductManageService, ProductManageService>();
 builder.Services.AddScoped<ISizeChartService, SizeChartService>();
 builder.Services.AddScoped<IThemesService, ThemesService>();
 builder.Services.AddScoped<ICartService, CartService>();
+builder.Services.AddScoped<IFavoriteService, FavoriteService>();
 
 // ================================
 // 註冊 Controller（含循環參考忽略）、HttpClient 與 OpenAPI
