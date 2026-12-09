@@ -2,12 +2,17 @@ using System.Text.RegularExpressions;
 
 namespace prjMeteoStyle.Services.Community
 {
-    // 穿搭照片的存放：寫法照組長的會員大頭貼（存在 wwwroot 底下、檔名用 GUID、由 API 端點讀出來），
-    // 不依賴 UseStaticFiles，所以 Program.cs 不用改。
+    // 穿搭照片的存放：寫法照組長的會員大頭貼（存在 wwwroot 底下、檔名用 GUID、由 API 端點讀出來）。
     //
-    // - 存放位置：{ContentRoot}/wwwroot/outfit-images/{上傳者}-{32 位 GUID}.{jpg|png|webp}
+    // - 對外網址：/api/outfits/images/{上傳者}-{32 位 GUID}.{jpg|png|webp}
+    //   （資料庫的 OUTFIT_IMAGES.image_url 存的就是這個）
     //   上傳者是 m{會員編號} 或 a{後台編號}：資料庫沒有記上傳者的欄位，所以記在檔名，存貼文時用來檢查是不是自己上傳的
-    // - 對外網址：/api/outfits/images/{檔名}（資料庫的 OUTFIT_IMAGES.image_url 存的就是這個）
+    // - 硬碟上的檔名：把網址檔名的「.」換成「_」，例如 m3-…_jpg，刻意沒有副檔名。
+    //   原因：Program.cs 開了 app.UseStaticFiles()，wwwroot 底下的檔案都能用 /outfit-images/檔名 直接下載，
+    //   會繞過 GetImage 的權限檢查（草稿、退回、隱藏、刪除的貼文照片也拿得到）。
+    //   UseStaticFiles 只送它認得副檔名的檔案，沒有副檔名就一律 404，所以照片只能從 API 讀。
+    //   注意：如果之後有人把 UseStaticFiles 設成 ServeUnknownFileTypes = true 或給 DefaultContentType，
+    //   這層保護就沒了，要改成把照片搬出 wwwroot。
     // - 只看檔案開頭的位元組判斷格式，使用者給的檔名與 Content-Type 都不採用
     public partial class OutfitImageStore
     {
@@ -21,6 +26,9 @@ namespace prjMeteoStyle.Services.Community
         public static bool IsOwnedBy(string url, string ownerTag) =>
             url.StartsWith(UrlPrefix + ownerTag + "-", StringComparison.Ordinal)
             && FileNamePattern().IsMatch(url[UrlPrefix.Length..]);
+
+        // 網址檔名 → 硬碟檔名（m3-….jpg → m3-…_jpg）
+        private static string ToDiskName(string fileName) => fileName.Replace('.', '_');
 
         private readonly string _folder;
 
@@ -47,7 +55,7 @@ namespace prjMeteoStyle.Services.Community
 
             Directory.CreateDirectory(_folder);
             var fileName = $"{ownerTag}-{Guid.NewGuid():N}{extension}";
-            var path = Path.Combine(_folder, fileName);
+            var path = Path.Combine(_folder, ToDiskName(fileName));
             var saved = false;
             try
             {
@@ -68,8 +76,12 @@ namespace prjMeteoStyle.Services.Community
         public (string Path, string ContentType)? Find(string fileName)
         {
             if (!FileNamePattern().IsMatch(fileName)) return null;
-            var path = Path.Combine(_folder, fileName);
-            if (!File.Exists(path)) return null;
+            var path = Path.Combine(_folder, ToDiskName(fileName));
+            if (!File.Exists(path))
+            {
+                // 舊版直接用網址檔名存檔；啟動時已經改名，這裡處理啟動之後才複製進來的舊檔
+                if (!RenameLegacyFile(fileName)) return null;
+            }
             var contentType = Path.GetExtension(fileName) switch
             {
                 ".jpg" => "image/jpeg",
@@ -77,6 +89,37 @@ namespace prjMeteoStyle.Services.Community
                 _ => "image/webp"
             };
             return (path, contentType);
+        }
+
+        // 舊版（2026-12-08 以前）的照片直接用 m3-….jpg 存檔，UseStaticFiles 拿得到。
+        // 啟動時全部改成沒有副檔名的硬碟檔名，回傳改了幾個。
+        public int RenameLegacyFiles()
+        {
+            if (!Directory.Exists(_folder)) return 0;
+            var renamed = 0;
+            foreach (var path in Directory.EnumerateFiles(_folder))
+            {
+                var name = Path.GetFileName(path);
+                if (FileNamePattern().IsMatch(name) && RenameLegacyFile(name)) renamed++;
+            }
+            return renamed;
+        }
+
+        private bool RenameLegacyFile(string fileName)
+        {
+            var legacy = Path.Combine(_folder, fileName);
+            var target = Path.Combine(_folder, ToDiskName(fileName));
+            if (!File.Exists(legacy) || File.Exists(target)) return false;
+            try
+            {
+                File.Move(legacy, target);
+                return true;
+            }
+            catch (IOException)
+            {
+                // 同時有兩個請求在改同一個檔：另一個已經改好就算成功
+                return File.Exists(target);
+            }
         }
 
         private static string? DetectExtension(byte[] h, int read)
@@ -92,5 +135,27 @@ namespace prjMeteoStyle.Services.Community
 
         [GeneratedRegex(@"^[ma][1-9][0-9]{0,18}-[0-9a-f]{32}\.(jpg|png|webp)$")]
         private static partial Regex FileNamePattern();
+    }
+
+    // 啟動時把舊檔名的照片改名，讓它們在網站開始接請求之前就不能被 UseStaticFiles 直接下載
+    public sealed class OutfitImageLegacyRename : IHostedService
+    {
+        private readonly OutfitImageStore _store;
+        private readonly ILogger<OutfitImageLegacyRename> _logger;
+
+        public OutfitImageLegacyRename(OutfitImageStore store, ILogger<OutfitImageLegacyRename> logger)
+        {
+            _store = store;
+            _logger = logger;
+        }
+
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            var renamed = _store.RenameLegacyFiles();
+            if (renamed > 0) _logger.LogInformation("穿搭照片：{Count} 個舊檔名已改成不能直接下載的檔名", renamed);
+            return Task.CompletedTask;
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }
