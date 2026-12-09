@@ -26,14 +26,14 @@ namespace prjMeteoStyle.Controllers
         public async Task<IActionResult> GetBrand(long id)
         {
             var brand = await _brandService.GetByIdAsync(id);
-            if (brand == null) return NotFound();
+            if (brand == null) return Problem(detail: "品牌不存在", statusCode: 404);
             return Ok(brand);
         }
         [HttpPost]
         public async Task<IActionResult> CreateBrand(BrandCreateDto dto)
         {
             var brand = await _brandService.CreateAsync(dto);
-            if (brand == null) return Conflict("該品牌已存在");
+            if (brand == null) return Problem(detail: "該品牌已存在", statusCode: 409);
             return CreatedAtAction(nameof(GetBrand), new { id = brand.BrandId }, brand);
         }
 
@@ -41,8 +41,8 @@ namespace prjMeteoStyle.Controllers
         public async Task<IActionResult> UpdateBrand(long id, BrandUpdateDto dto)
         {
             var result = await _brandService.UpdateAsync(id, dto);
-            if (result == ServiceResult.NotFound) return NotFound();
-            if (result == ServiceResult.Conflict) return Conflict("該品牌已存在");
+            if (result == ServiceResult.NotFound) return Problem(detail: "品牌不存在", statusCode: 404);
+            if (result == ServiceResult.Conflict) return Problem(detail: "該品牌已存在", statusCode: 409);
             return NoContent();
         }
 
@@ -50,8 +50,8 @@ namespace prjMeteoStyle.Controllers
         public async Task<IActionResult> DeleteBrand(long id)
         {
             var result = await _brandService.DeleteAsync(id);
-            if (result == ServiceResult.NotFound) return NotFound();
-            if (result == ServiceResult.Conflict) return Conflict("此品牌底下還有商品，無法刪除");
+            if (result == ServiceResult.NotFound) return Problem(detail: "品牌不存在", statusCode: 404);
+            if (result == ServiceResult.Conflict) return Problem(detail: "此品牌底下還有商品，無法刪除", statusCode: 409);
             return NoContent();
         }
 

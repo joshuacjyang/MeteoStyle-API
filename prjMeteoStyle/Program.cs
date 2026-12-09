@@ -1,3 +1,4 @@
+
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -6,6 +7,13 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using prjMeteoStyle.Data;
 using prjMeteoStyle.Services.Brands;
+using prjMeteoStyle.Services.Carts;
+using prjMeteoStyle.Services.Categories;
+using prjMeteoStyle.Services.Products;
+using prjMeteoStyle.Services.SizeCharts;
+using prjMeteoStyle.Services.Themes;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 var builder = WebApplication.CreateBuilder(args);
 
 // ================================
@@ -25,6 +33,12 @@ if (string.IsNullOrWhiteSpace(connectionString))
 builder.Services.AddDbContext<MeteoStyleContext>(options =>
     options.UseSqlServer(connectionString));
 builder.Services.AddScoped<IBrandService, BrandService>();
+builder.Services.AddScoped<ICategoryService, CategoryService>();
+builder.Services.AddScoped<IProductService, ProductService>();
+builder.Services.AddScoped<IProductManageService, ProductManageService>();
+builder.Services.AddScoped<ISizeChartService, SizeChartService>();
+builder.Services.AddScoped<IThemesService, ThemesService>();
+builder.Services.AddScoped<ICartService, CartService>();
 
 // ================================
 // 註冊 Controller（含循環參考忽略）、HttpClient 與 OpenAPI
@@ -95,6 +109,7 @@ builder.Services.AddAuthentication().AddJwtBearer(options =>
             }
         }
     });
+
 
 // ================================
 // 設定 CORS

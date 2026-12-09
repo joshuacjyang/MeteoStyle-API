@@ -15,7 +15,7 @@ namespace prjMeteoStyle.Services.Brands
             _context = context;
         }
 
-        public async Task<Brand?> CreateAsync(BrandCreateDto dto)
+        public async Task<BrandDto?> CreateAsync(BrandCreateDto dto)
         {
             var isExist = await _context.Brands.AnyAsync(b => b.BrandName == dto.BrandName);
             if (isExist)
@@ -31,7 +31,13 @@ namespace prjMeteoStyle.Services.Brands
 
             _context.Brands.Add(brand);
             await _context.SaveChangesAsync();
-            return brand;
+            return new BrandDto
+            {
+                BrandId = brand.BrandId,
+                BrandName = brand.BrandName,
+                Description = brand.Description,
+                IsActive = brand.IsActive
+            };
 
         }
 
@@ -54,24 +60,35 @@ namespace prjMeteoStyle.Services.Brands
             return ServiceResult.Success;
         }
 
-        public async Task<List<Brand>> GetAllAsync()
+        public async Task<List<BrandDto>> GetAllAsync()
         {
-            var brands = await _context.Brands.ToListAsync();
+            var brands = await _context.Brands
+                .Select(b => new BrandDto
+                {
+                    BrandId = b.BrandId,
+                    BrandName = b.BrandName,
+                    Description = b.Description,
+                    IsActive = b.IsActive
+                })
+                .ToListAsync();
             return brands;
         }
 
-        public async Task<Brand?> GetByIdAsync(long id)
+        public async Task<BrandDto?> GetByIdAsync(long id)
         {
             var brand = await _context.Brands
-                    .FindAsync(id);
-            if (brand == null)
-            {
-                return null;
-            }
-            else
-            {
+                    .Where(b => b.BrandId == id)
+                    .Select(b => new BrandDto
+                    {
+                        BrandId = b.BrandId,
+                        BrandName = b.BrandName,
+                        Description = b.Description,
+                        IsActive = b.IsActive
+                    })
+                    .FirstOrDefaultAsync();
+           
                 return brand;
-            }
+            
         }
 
         public async Task<ServiceResult> UpdateAsync(long id, BrandUpdateDto dto)
