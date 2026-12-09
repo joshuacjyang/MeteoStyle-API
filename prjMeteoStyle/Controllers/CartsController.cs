@@ -41,5 +41,27 @@ namespace prjMeteoStyle.Controllers
 
             return Ok(result.Data);
         }
+
+        [HttpPut("items/{variantId:long}")]
+        public async Task<IActionResult> UpdateItem(long userId, long variantId, CartItemUpdateDto dto)
+        {
+            var result = await _cartService.UpdateItemAsync(userId, variantId, dto);
+
+            if (result.Result==ServiceResult.NotFound)return Problem(detail: result.Message, statusCode: 404);
+            if(result.Result==ServiceResult.BadRequest)return Problem(detail: result.Message, statusCode: 400);
+            if(result.Result==ServiceResult.Conflict)return Problem(detail: result.Message, statusCode: 409);
+
+            return Ok(result.Data);
+        }
+
+        // DELETE /api/carts/items/5?userId=3
+        // ⚠️ 暫時版：userId 從網址拿，之後改成從 JWT 取得
+        [HttpDelete("items/{variantId:long}")]
+        public async Task<IActionResult> RemoveItem(long userId, long variantId)
+        {
+            var result = await _cartService.RemoveItemAsync(userId, variantId);
+            if (result.Result == ServiceResult.NotFound) return Problem(detail: result.Message, statusCode: 404);
+            return Ok(result.Data);
+        }
     }
 }

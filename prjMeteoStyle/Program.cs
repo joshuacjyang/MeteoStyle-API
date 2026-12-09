@@ -1,15 +1,12 @@
 
-using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.Cookies;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using prjMeteoStyle.Data;
 using prjMeteoStyle.Services.Brands;
-using prjMeteoStyle.Services.Community;
 using prjMeteoStyle.Services.Carts;
 using prjMeteoStyle.Services.Categories;
+using prjMeteoStyle.Services.Community;
 using prjMeteoStyle.Services.Products;
 using prjMeteoStyle.Services.SizeCharts;
 using prjMeteoStyle.Services.Themes;
