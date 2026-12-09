@@ -415,7 +415,6 @@ namespace prjMeteoStyle.Controllers
                     savedImageUrl = $"/images/products/{fileName}";
                 }
 
-                // 自動將中文「內搭/中層/外搭」或英文別名標準化為資料庫 CHECK 約束允許的值
                 string rawLayer = !string.IsNullOrWhiteSpace(dto.LayerType)
                     ? dto.LayerType
                     : (Request.Form["layerLevel"].FirstOrDefault() ?? "MID");
@@ -521,7 +520,7 @@ namespace prjMeteoStyle.Controllers
 
             long reqSupplierId = GetJsonLong(body, 0, "supplierId", "SupplierId");
             long reqWarehouseId = GetJsonLong(body, 0, "warehouseId", "WarehouseId");
-            long reqEmployeeId = GetJsonLong(body, 0, "employeeId", "EmployeeId");
+            long reqEmployeeId = GetJsonLong(body, 0, "employeeId", "EmployeeId", "createdBy", "CreatedBy");
 
             long validSupplierId = await _db.Suppliers.AnyAsync(s => s.SupplierId == reqSupplierId)
                 ? reqSupplierId
@@ -538,11 +537,14 @@ namespace prjMeteoStyle.Controllers
             if (validSupplierId == 0 || validWarehouseId == 0 || validEmployeeId == 0)
                 return BadRequest(new { success = false, message = "請先在「3. 基礎資料管理」建立至少一筆供應廠商、倉庫與員工資料" });
 
-            string status = GetJsonStr(body, "status", "Status");
+            // 狀態統一正規化為資料庫 CK_PURCHASE_ORDERS_status 允許的 RECEIVED 或 PENDING
+            string status = GetJsonStr(body, "status", "Status").Trim().ToUpperInvariant();
+            if (status == "COMPLETED") status = "RECEIVED";
+
             if (string.IsNullOrWhiteSpace(status))
             {
                 bool autoReceive = false;
-                foreach (var bKey in new[] { "immediateReceive", "ImmediateReceive", "isCompleted", "IsCompleted", "autoComplete" })
+                foreach (var bKey in new[] { "directStockIn", "DirectStockIn", "immediateReceive", "ImmediateReceive", "isCompleted", "IsCompleted", "autoComplete" })
                 {
                     if (body.TryGetProperty(bKey, out var bProp) && bProp.ValueKind == System.Text.Json.JsonValueKind.True)
                     {
@@ -550,7 +552,7 @@ namespace prjMeteoStyle.Controllers
                         break;
                     }
                 }
-                status = autoReceive ? "COMPLETED" : "PENDING";
+                status = autoReceive ? "RECEIVED" : "PENDING";
             }
 
             var parsedDetails = new List<PurchaseOrderDetail>();
@@ -558,7 +560,7 @@ namespace prjMeteoStyle.Controllers
             {
                 long variantId = GetJsonLong(itemEl, 0, "variantId", "VariantId", "skuId", "SkuId");
                 int qty = GetJsonInt(itemEl, 0, "quantity", "Quantity", "qty", "Qty", "count", "Count");
-                TryGetJsonDecimal(itemEl, out decimal unitCost, "unitCost", "UnitCost", "unitPrice", "UnitPrice", "price", "Price", "cost", "Cost");
+                TryGetJsonDecimal(itemEl, out decimal unitCost, "unitCost", "UnitCost", "costPrice", "CostPrice", "unitPrice", "UnitPrice", "price", "Price", "cost", "Cost");
 
                 if (variantId > 0 && qty > 0)
                 {
@@ -600,7 +602,7 @@ namespace prjMeteoStyle.Controllers
                     detail.PoId = po.PoId;
                     _db.PurchaseOrderDetails.Add(detail);
 
-                    if (status == "COMPLETED" || status == "RECEIVED")
+                    if (status == "RECEIVED")
                     {
                         await UpsertInventoryAsync(validWarehouseId, detail.VariantId, detail.Quantity);
                     }
@@ -608,7 +610,8 @@ namespace prjMeteoStyle.Controllers
 
                 await _db.SaveChangesAsync();
                 await tx.CommitAsync();
-                return Ok(new { success = true, message = $"進貨單 PO-{po.PoId:D6} 建立成功！（總金額 NT$ {totalAmount:N0}）" });
+                string stockMsg = status == "RECEIVED" ? "並已同步增加庫存件數！" : "（狀態：待驗收）";
+                return Ok(new { success = true, message = $"進貨單 PO-{po.PoId:D6} 建立成功！（總金額 NT$ {totalAmount:N0}）{stockMsg}" });
             }
             catch (Exception ex)
             {
@@ -646,13 +649,13 @@ namespace prjMeteoStyle.Controllers
                 .FirstOrDefaultAsync(p => p.PoId == id);
 
             if (po == null) return NotFound(new { success = false, message = "找不到該筆進貨單" });
-            if (po.Status == "COMPLETED" || po.Status == "RECEIVED")
+            if (po.Status == "RECEIVED" || po.Status == "COMPLETED")
                 return BadRequest(new { success = false, message = "此進貨單已入庫" });
 
             using var tx = await _db.Database.BeginTransactionAsync();
             try
             {
-                po.Status = "COMPLETED";
+                po.Status = "RECEIVED";
                 foreach (var d in po.PurchaseOrderDetails)
                 {
                     await UpsertInventoryAsync(po.WarehouseId, d.VariantId, d.Quantity);
@@ -945,7 +948,7 @@ namespace prjMeteoStyle.Controllers
         }
 
         // =========================================================================
-        // 5. Tab 4：商品主檔 (SPU) 與規格 (SKU) 修改與刪除
+        // 5. Tab 4：商品主檔 (SPU) 與規格 (SKU) 修改與連帶刪除
         // =========================================================================
         [HttpPut("products/{id}")]
         public async Task<IActionResult> UpdateProduct(long id, [FromBody] System.Text.Json.JsonElement rawBody)
@@ -1021,6 +1024,7 @@ namespace prjMeteoStyle.Controllers
                 return BadRequest(new { success = false, message = $"無法刪除：{realError}" });
             }
         }
+
         [HttpPost("variants")]
         public async Task<IActionResult> CreateVariant([FromBody] CreateVariantDto dto)
         {
@@ -1034,13 +1038,11 @@ namespace prjMeteoStyle.Controllers
             string finalColor = string.IsNullOrWhiteSpace(dto.Color) ? "單一色" : dto.Color.Trim();
             string finalSize = string.IsNullOrWhiteSpace(dto.Size) ? "F" : dto.Size.Trim();
 
-            // 1. 檢查 SKU 貨號是否重複
             bool isDuplicateSku = await _db.ProductVariants
                 .AnyAsync(v => v.Sku.ToLower() == finalSku.ToLower());
             if (isDuplicateSku)
                 return BadRequest(new { success = false, message = $"重複的貨號 (SKU)：「{finalSku}」已存在，請勿重複新增！" });
 
-            // 2. 檢查同一商品下是否已有相同「顏色 + 尺寸」組合
             bool isDuplicateSpec = await _db.ProductVariants
                 .AnyAsync(v =>
                     v.ProductId == dto.ProductId &&
@@ -1094,19 +1096,29 @@ namespace prjMeteoStyle.Controllers
         [HttpDelete("variants/{id}")]
         public async Task<IActionResult> DeleteVariant(long id)
         {
+            using var tx = await _db.Database.BeginTransactionAsync();
             try
             {
                 var v = await _db.ProductVariants.FindAsync(id);
                 if (v == null) return NotFound(new { success = false, message = "找不到該規格" });
 
+                var relatedInventories = await _db.Inventories.Where(i => i.VariantId == id).ToListAsync();
+                _db.Inventories.RemoveRange(relatedInventories);
+
+                var relatedPoDetails = await _db.PurchaseOrderDetails.Where(d => d.VariantId == id).ToListAsync();
+                _db.PurchaseOrderDetails.RemoveRange(relatedPoDetails);
+
                 _db.ProductVariants.Remove(v);
                 await _db.SaveChangesAsync();
-                return Ok(new { success = true, message = "規格已刪除" });
+                await tx.CommitAsync();
+
+                return Ok(new { success = true, message = $"規格「{v.Sku}」及其關聯紀錄已刪除" });
             }
             catch (Exception ex)
             {
+                await tx.RollbackAsync();
                 var realError = ex.InnerException?.Message ?? ex.Message;
-                return BadRequest(new { success = false, message = $"無法刪除：此 SKU 仍有庫存或進貨單明細關聯（{realError}）" });
+                return BadRequest(new { success = false, message = $"無法刪除：{realError}" });
             }
         }
 
@@ -1184,7 +1196,7 @@ namespace prjMeteoStyle.Controllers
                 "WAREHOUSE_MANAGER" or "倉管主管" or "倉管" or "庫存管理員" => "WAREHOUSE_MANAGER",
                 "ADMIN" or "系統管理員" or "管理員" or "主管" => "ADMIN",
                 "STAFF" or "一般專員" or "員工" or "門市人員" => "STAFF",
-                _ => "STAFF" // 任何其他自訂新職稱，安全對應為 STAFF 寫入資料庫，不觸發 CHECK 衝突
+                _ => "STAFF"
             };
         }
 
