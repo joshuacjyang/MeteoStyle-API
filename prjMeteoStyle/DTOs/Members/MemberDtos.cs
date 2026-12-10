@@ -17,6 +17,15 @@ public sealed class LoginMemberRequest
     public bool Remember { get; init; }
 }
 
+// 接收 Vue 送過來的 Google 登入證明。
+public sealed class GoogleLoginRequest
+{
+    [Required(ErrorMessage = "請提供 Google 登入證明")]
+    [StringLength(10000)]
+    //Credential放的是 Google 給的登入證明，init：建立物件時可以填值，建立好之後，其他程式碼就不能再對這個屬性重新指定值。
+    public string Credential { get; init; } = "";
+}
+
 //「忘記密碼」視窗所送來的Email欄位。
 public sealed class ForgotPasswordRequest
 {

@@ -25,6 +25,9 @@ using prjMeteoStyle.Models;
 using System.Net;
 using System.Net.Mail;
 
+//用到 Google 登入驗證工具
+using Google.Apis.Auth;
+
 namespace prjMeteoStyle.Controllers;
 
 //告訴系統這是 Web API
@@ -78,18 +81,137 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return InvalidLogin();
         }
 
-        // Cookie 記住會員編號，下一次請求就能知道是哪位會員。
+        await SignInMemberAsync(user, request.Remember);
+        return Ok(ToMemberResponse(user));
+    }
+
+    // 用會員編號建立登入身分，並依「記住登入」選項發出 Cookie。
+    private Task SignInMemberAsync(User user, bool remember)
+    {
+        // 把專題自己的會員編號放進登入身分。
         var identity = new ClaimsIdentity(
             [new Claim(ClaimTypes.NameIdentifier, user.UserId.ToString())],
             CookieAuthenticationDefaults.AuthenticationScheme);
 
-        await HttpContext.SignInAsync(
+        // 讓 ASP.NET Core 在回應中發出會員登入 Cookie。
+        return HttpContext.SignInAsync(
             new ClaimsPrincipal(identity),
-            new AuthenticationProperties { IsPersistent = request.Remember });
-
-        //整包USER資料都傳
-        return Ok(ToMemberResponse(user));
+            new AuthenticationProperties { IsPersistent = remember });
     }
+
+    //==========================================================================
+    [HttpPost("google-login")]   //POST /api/members/google-login
+    [Consumes("application/json")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GoogleLogin( [FromBody] GoogleLoginRequest request, [FromServices] IConfiguration configuration,CancellationToken cancellationToken)
+    // GoogleLoginRequest：從 Vue 送來的 JSON 取得登入證明，IConfiguration：從後端取得讀取設定的工具
+    {
+        // 讀出上一小步放進 User Secrets 的 Client ID。
+        var clientId = configuration["Google:ClientId"];
+        if (string.IsNullOrWhiteSpace(clientId))
+        {
+            return StatusCode(503, new { message = "API 尚未設定 Google Client ID。" });
+        }
+
+        // 要求證明是 Google 發給我們這個專題的。
+        var validationSettings = new GoogleJsonWebSignature.ValidationSettings
+        {
+            Audience = new[] { clientId }
+        };
+
+        GoogleJsonWebSignature.Payload googleAccount;
+        try
+        {
+            // 等套件完成驗證，再讀取證明裡的資料。
+            googleAccount = await GoogleJsonWebSignature.ValidateAsync(request.Credential, validationSettings);
+
+            if (!googleAccount.AudienceAsList.Contains(clientId))
+            {
+                return Unauthorized(new { message = "Google 登入證明無效。" });
+            }
+        }
+        catch (Exception ex) when (ex is InvalidJwtException
+            or FormatException
+            or Newtonsoft.Json.JsonException
+            or ArgumentException)
+        {
+            // 證明無效或格式不正確時，回 401。
+            return Unauthorized(new { message = "Google 登入證明無效。" });
+        }
+
+        // Subject 就是 Google 登入證明裡的 sub。
+        var googleSub = googleAccount.Subject;
+        if (string.IsNullOrWhiteSpace(googleSub) || googleSub.Length > 255)
+        {
+            return Unauthorized(new { message = "Google 登入證明缺少有效的帳號編號。" });
+        }
+
+        // 先用 Google 帳號編號找會員，回訪時會找到同一筆。
+        var member = await context.Users.SingleOrDefaultAsync(
+            user => user.GoogleSub == googleSub, cancellationToken);
+
+        if (member is null)
+        {
+            // 第一次登入才需要用 Google 的電子郵件建立會員。
+            var email = googleAccount.Email?.Trim().ToLowerInvariant();
+            if (!googleAccount.EmailVerified || string.IsNullOrWhiteSpace(email) || email.Length > 254)
+            {
+                return BadRequest(new { message = "Google 帳號需要提供已驗證的電子郵件。" });
+            }
+
+            // 有人使用這個信箱時，請對方用原本的方式登入。
+            var emailTaken = await context.Users.AnyAsync(
+                user => user.Email == email, cancellationToken);
+            if (emailTaken)
+            {
+                return Conflict(new { message = "這個電子郵件已註冊，請用原本的方式登入。" });
+            }
+
+            var displayName = googleAccount.Name?.Trim();
+            if (string.IsNullOrWhiteSpace(displayName) || displayName.Length > 50)
+            {
+                displayName = "Google 會員";
+            }
+
+            member = new User
+            {
+                GoogleSub = googleSub,
+                Email = email,
+                DisplayName = displayName,
+                PasswordHash = DemoPasswordPlaceholder,
+                Status = "ACTIVE"
+            };
+
+            try
+            {
+                context.Users.Add(member);
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException ex) when (
+                ex.InnerException is SqlException { Number: 2601 or 2627 })
+            {
+                // 如果兩個請求幾乎同時建立會員，重新查剛剛存成功的那筆。
+                context.Entry(member).State = EntityState.Detached;
+                member = await context.Users.SingleOrDefaultAsync(
+                    user => user.GoogleSub == googleSub, cancellationToken);
+
+                if (member is null)
+                {
+                    return Conflict(new { message = "這個電子郵件已註冊，請用原本的方式登入。" });
+                }
+            }
+        }
+
+        // 無論是舊會員或剛建立的會員，都要確認是啟用狀態。
+        if (member.Status != "ACTIVE")
+        {
+            return StatusCode(403, new { message = "這個會員帳號目前無法登入。" });
+        }
+
+        await SignInMemberAsync(member, remember: false);
+        return Ok(ToMemberResponse(member));
+    }
+    //==========================================================================
 
     [HttpPost("forgot-password")]  //POST /api/members/forgot-password
     public async Task<IActionResult> ForgotPassword(
