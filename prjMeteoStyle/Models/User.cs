@@ -9,6 +9,9 @@ public partial class User
 
     public string Email { get; set; } = null!;
 
+    // 一般帳密會員可以留空，Google 會員會存自己的 Google 帳號編號。
+    public string? GoogleSub { get; set; }
+
     public string PasswordHash { get; set; } = null!;
 
     public string DisplayName { get; set; } = null!;
