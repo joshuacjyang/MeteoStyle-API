@@ -60,7 +60,7 @@ public sealed class MembersJwtController(MeteoStyleContext context, IOptionsMoni
         }
 
         //用目前的 UTC 時間加五分鐘，作為 JWT 的到期時間。
-        DateTime expiresAtUtc = DateTime.UtcNow.AddMinutes(5);
+        DateTime expiresAtUtc = DateTime.UtcNow.AddMinutes(15);
 
         var tokenInformation = new SecurityTokenDescriptor
         {
