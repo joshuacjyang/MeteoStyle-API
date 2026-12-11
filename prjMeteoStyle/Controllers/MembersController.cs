@@ -326,7 +326,6 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         return Ok(addresses);
     }
     //==========================================================================
-
    
     [Authorize]
     [HttpPost("me/addresses")]   // POST /api/members/me/addresses：新增目前登入會員的收件地址。
@@ -446,6 +445,52 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             address.IsDefault);
 
         return Ok(response);
+    }
+    //==========================================================================
+
+    [Authorize]
+    [HttpDelete("me/addresses/{addressId:long}")]  // DELETE /api/members/me/addresses/{addressId}：刪除目前登入會員的指定地址。
+    public async Task<IActionResult> DeleteMyAddress(
+        long addressId,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentMemberId(out var memberId))
+        {
+            return Unauthorized();
+        }
+
+        bool isActiveMember = await context.Users.AnyAsync(
+            user => user.UserId == memberId && user.Status == "ACTIVE",
+            cancellationToken);
+
+        if (!isActiveMember)
+        {
+            return Unauthorized();
+        }
+
+        // 地址編號和會員編號都要符合，才能刪除這一筆。
+        var address = await context.UserAddresses.SingleOrDefaultAsync(
+            item => item.AddressId == addressId && item.UserId == memberId,
+            cancellationToken);
+
+        if (address is null)
+        {
+            return NotFound();
+        }
+
+        context.UserAddresses.Remove(address);
+
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // 查到地址後，如果另一個請求先刪掉了它，就回傳找不到。
+            return NotFound();
+        }
+
+        return NoContent();
     }
 
     //==========================================================================
