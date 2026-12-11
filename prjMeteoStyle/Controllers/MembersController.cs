@@ -100,6 +100,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     }
 
     //==========================================================================
+
     [HttpPost("google-login")]   //POST /api/members/google-login
     [Consumes("application/json")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -264,6 +265,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
 
         return NoContent();
     }
+    //==========================================================================
 
     [Authorize]
     [HttpGet("me")]    // GET /api/members/me
@@ -283,6 +285,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
 
         return member is null ? Unauthorized() : Ok(member);
     }
+    //==========================================================================
 
     // PUT /api/members/me：用登入身分找出自己的會員編號，再儲存基本資料。
     [Authorize]
@@ -298,6 +301,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         // 會員自行儲存時，只有啟用中的帳號才可以更新。
         return await UpdateProfile(id, request, cancellationToken, onlyActiveMember: true);
     }
+    //==========================================================================
 
     [Authorize]
     [HttpPut("me/avatar")]   //PUT /api/members/me/avatar
@@ -367,6 +371,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             }
         }
     }
+    //==========================================================================
 
 
     // PUT /api/members/me/password：後端先檢查新密碼格式及確認欄位，再比對目前密碼。
@@ -415,6 +420,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
 
         return NoContent(); // HTTP 204 表示更新成功，沒有資料需要回傳。
     }
+    //==========================================================================
 
     [Authorize]
     [HttpPost("logout")]  //POST /api/members/logout
@@ -428,6 +434,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     {
         return Unauthorized(new { error = new { code = "INVALID_LOGIN", message = "電子郵件或密碼不正確" } });
     }
+    //==========================================================================
 
     [HttpGet]  // GET /api/members
     public async Task<IActionResult> GetAll(CancellationToken cancellationToken)
@@ -450,6 +457,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
 
         return Ok(members);
     }
+    //==========================================================================
 
     [HttpPost("register")]  // Post /api/members/register
     [Consumes("multipart/form-data")]
@@ -517,6 +525,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
 
         return false;
     }
+    //==========================================================================
 
     [Authorize]
     [HttpGet("avatars/{fileName}")]   //GET/api/members/avatars/{fileName}
@@ -568,6 +577,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
 
         return PhysicalFile(avatarPath, contentType);
     }
+    //==========================================================================
 
 
     [HttpGet("{id:long}")] //GET/api/members/{id}
@@ -581,6 +591,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
 
         return member is null ? MemberNotFound() : Ok(member);
     }
+    //==========================================================================
 
     [HttpPost] //POST/api/members
     public Task<ActionResult<MemberResponse>> Create(CreateMemberRequest request, CancellationToken cancellationToken)
@@ -674,6 +685,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
 
         return CreatedAtAction(nameof(GetById), new { id = user.UserId }, ToMemberResponse(user));
     }
+    //==========================================================================
 
     [HttpPut("{id:long}")]  //PUT/api/members/{id}
     public async Task<ActionResult<MemberResponse>> Update(long id, AdminUpdateMemberRequest request, CancellationToken cancellationToken)
@@ -681,6 +693,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         // 後台仍可以依指定編號編輯會員，沿用相同的欄位檢查和儲存流程。
         return await UpdateProfile(id, request, cancellationToken, onlyActiveMember: false);
     }
+    //==========================================================================
 
     [HttpPatch("{id:long}/status")]   //PATCH /api/members/{id}/status
     public async Task<IActionResult> UpdateStatus(long id, UpdateMemberStatusRequest request, CancellationToken cancellationToken)
@@ -791,6 +804,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         // 直接比對密碼，區分大小寫。
         return string.Equals(storedPassword, password, StringComparison.Ordinal);
     }
+    //==========================================================================
 
     [HttpDelete("{id:long}")]  //DELETE/api/members/{id}
     public async Task<IActionResult> Delete(long id, CancellationToken cancellationToken)

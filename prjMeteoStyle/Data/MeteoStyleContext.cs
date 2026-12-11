@@ -1457,10 +1457,10 @@ public partial class MeteoStyleContext : DbContext
                 .HasColumnName("recipient_name");
             entity.Property(e => e.UserId).HasColumnName("user_id");
 
-            entity.HasOne(d => d.User).WithOne(p => p.UserAddress)
-                .HasForeignKey<UserAddress>(d => d.UserId)
-                .OnDelete(DeleteBehavior.ClientSetNull)
-                .HasConstraintName("FK_USER_ADDRESSES_user_id");
+            entity.HasOne(d => d.User).WithMany(p => p.UserAddresses)
+            .HasForeignKey(d => d.UserId)
+            .OnDelete(DeleteBehavior.ClientSetNull)
+            .HasConstraintName("FK_USER_ADDRESSES_user_id");
         });
 
         modelBuilder.Entity<UserStyleProfile>(entity =>

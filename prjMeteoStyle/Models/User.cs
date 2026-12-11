@@ -48,7 +48,7 @@ public partial class User
 
     public virtual ICollection<ProductReview> ProductReviews { get; set; } = new List<ProductReview>();
 
-    public virtual UserAddress? UserAddress { get; set; }
+    public virtual ICollection<UserAddress> UserAddresses { get; set; } = new List<UserAddress>();
 
     public virtual UserStyleProfile? UserStyleProfile { get; set; }
 }
