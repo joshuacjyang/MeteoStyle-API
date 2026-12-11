@@ -450,9 +450,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
 
     [Authorize]
     [HttpDelete("me/addresses/{addressId:long}")]  // DELETE /api/members/me/addresses/{addressId}：刪除目前登入會員的指定地址。
-    public async Task<IActionResult> DeleteMyAddress(
-        long addressId,
-        CancellationToken cancellationToken)
+    public async Task<IActionResult> DeleteMyAddress( long addressId, CancellationToken cancellationToken)
     {
         if (!TryGetCurrentMemberId(out var memberId))
         {
@@ -490,6 +488,55 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return NotFound();
         }
 
+        return NoContent();
+    }
+    //==========================================================================
+
+    
+    [Authorize] 
+    [HttpPut("me/addresses/{addressId:long}/default")]  // PUT /api/members/me/addresses/{addressId}/default：切換目前會員的預設地址。
+    public async Task<IActionResult> SetMyDefaultAddress( long addressId, CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentMemberId(out var memberId))
+        {
+            return Unauthorized();
+        }
+
+        bool isActiveMember = await context.Users.AnyAsync(
+            user => user.UserId == memberId && user.Status == "ACTIVE",
+            cancellationToken);
+
+        if (!isActiveMember)
+        {
+            return Unauthorized();
+        }
+
+        // 後面兩次更新都只處理登入會員自己的地址。
+        var memberAddresses = context.UserAddresses
+            .Where(address => address.UserId == memberId);
+
+        // 把取消舊預設和設定新預設放在同一筆交易。
+        await using var transaction =
+            await context.Database.BeginTransactionAsync(cancellationToken);
+
+        await memberAddresses
+            .Where(address => address.IsDefault && address.AddressId != addressId)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(address => address.IsDefault, false),
+                cancellationToken);
+
+        int updatedRows = await memberAddresses
+            .Where(address => address.AddressId == addressId)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(address => address.IsDefault, true),
+                cancellationToken);
+
+        if (updatedRows == 0)
+        {
+            return NotFound();
+        }
+
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
