@@ -325,6 +325,73 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
 
         return Ok(addresses);
     }
+    //==========================================================================
+
+   
+    [Authorize]
+    [HttpPost("me/addresses")]   // POST /api/members/me/addresses：新增目前登入會員的收件地址。
+    public async Task<ActionResult<MemberAddressResponse>> CreateMyAddress(CreateMemberAddressRequest request,CancellationToken cancellationToken)
+    {
+        // 從登入身分取得會員編號。
+        if (!TryGetCurrentMemberId(out var memberId))
+        {
+            return Unauthorized();
+        }
+
+        bool isActiveMember = await context.Users.AnyAsync(
+            user => user.UserId == memberId && user.Status == "ACTIVE",
+            cancellationToken);
+
+        if (!isActiveMember)
+        {
+            return Unauthorized();
+        }
+
+        // 如果這位會員還沒有地址，這一筆就是預設地址。
+        bool hasAddresses = await context.UserAddresses.AnyAsync(
+            address => address.UserId == memberId,
+            cancellationToken);
+
+        var address = new UserAddress
+        {
+            UserId = memberId,
+            RecipientName = request.Recipient.Trim(),
+            Phone = request.Phone,
+            CityDistrict = request.CityDistrict.Trim(),
+            AddressLine = request.Street.Trim(),
+            IsDefault = !hasAddresses
+        };
+
+        context.UserAddresses.Add(address);
+
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (
+            ex.InnerException is SqlException { Number: 2601 or 2627 } sql &&
+            sql.Message.Contains("UX_USER_ADDRESSES_one_default", StringComparison.OrdinalIgnoreCase))
+        {
+            return Conflict(new
+            {
+                error = new
+                {
+                    code = "DEFAULT_ADDRESS_CONFLICT",
+                    message = "預設地址剛有變動，請再按一次儲存。"
+                }
+            });
+        }
+
+        var response = new MemberAddressResponse(
+            address.AddressId,
+            address.RecipientName,
+            address.Phone,
+            address.CityDistrict,
+            address.AddressLine,
+            address.IsDefault);
+
+        return StatusCode(StatusCodes.Status201Created, response);
+    }
 
     //==========================================================================
 

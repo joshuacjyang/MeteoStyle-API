@@ -130,3 +130,23 @@ public sealed record MemberAddressResponse(
     string CityDistrict,  // 縣市和鄉鎮市區，例如「臺中市西屯區」。
     string Street,        // 街道、門牌和樓層。
     bool IsDefault);      // 是否為預設地址，值會是 true 或 false。
+
+// 接收地址簿表單送來的新增資料。
+public sealed class CreateMemberAddressRequest
+{
+    [Required(ErrorMessage = "請填收件人")]
+    [StringLength(80, ErrorMessage = "收件人最多 80 個字元")]
+    public string Recipient { get; init; } = "";
+
+    [Required(ErrorMessage = "請填手機號碼")]
+    [RegularExpression(@"^09[0-9]{8}$", ErrorMessage = "手機號碼須為 09 開頭的 10 位數字")]
+    public string Phone { get; init; } = "";
+
+    [Required(ErrorMessage = "請填縣市和鄉鎮市區")]
+    [StringLength(30, ErrorMessage = "縣市和鄉鎮市區最多 30 個字元")]
+    public string CityDistrict { get; init; } = "";
+
+    [Required(ErrorMessage = "請填街道地址")]
+    [StringLength(200, ErrorMessage = "街道地址最多 200 個字元")]
+    public string Street { get; init; } = "";
+}
