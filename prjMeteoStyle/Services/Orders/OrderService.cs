@@ -35,13 +35,40 @@ namespace prjMeteoStyle.Services.Orders
                                                       Color = oi.ProductVariant.Color,
                                                       Size = oi.ProductVariant.Size,
                                                       Quantity = oi.Quantity,
-                                                      UnitPrice = oi.UnitPrice
-                                                  }).ToList()
-                                              }).FirstOrDefaultAsync();
+                                                      UnitPrice = oi.UnitPrice,
+                                                  }).ToList(),
+                                                  Shipment = o.Shipment == null ? null : new ShipmentDto
+                                                  {
+                                                      Status = o.Shipment.Status,
+                                                      Carrier = o.Shipment.Carrier,
+                                                      ShippedAt = o.Shipment.ShippedAt,
+                                                      DeliveredAt = o.Shipment.DeliveredAt,
+                                                      TrackingNo = o.Shipment.TrackingNo
+                                                  },
+                                                  Payment = o.Payments
+                                                    .OrderByDescending(p => p.CreatedAt)
+                                                    .Select(p => new PaymentDto
+                                                    {
+                                                        Status = p.Status,
+                                                        Amount = p.Amount,
+                                                        Provider = p.Provider,
+                                                        PaidAt = p.PaidAt
+                                                    })
+                                                    .FirstOrDefault(),
+                                                  History = o.OrderStatusLogs.OrderBy(c => c.ChangedAt)
+                                                                             .Select(c => new OrderStatusLogDto
+                                                                             {
+                                                                                 ChangedAt = c.ChangedAt,
+                                                                                 FromStatus = c.FromStatus,
+                                                                                 ToStatus = c.ToStatus,
+                                                                             }).ToList()
+                                              }
+
+                                              ).FirstOrDefaultAsync();
             return order;
         }
 
-        
+
 
         public async Task<List<OrderSummaryDto>> GetOrdersAsync(long userId)
         {
