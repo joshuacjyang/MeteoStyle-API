@@ -177,6 +177,90 @@ namespace prjMeteoStyle.Services.Orders
             };
         }
 
+        // 還庫存：每項商品的數量全部加回 1 號倉
+        // （下單時沒記錄從哪一倉扣，2026-12-11 決定一律還 1 號倉）
+        // 用「資料庫當下的值 + 數量」，不會蓋掉別人同時扣的庫存
+        // 會員取消、逾時自動取消都呼叫這個方法；呼叫的地方要自己開交易
+        private async Task RestockAsync(IEnumerable<OrderItem> items, DateTime now)
+        {
+            const long returnWarehouseId = 1;
+            foreach (var oi in items)
+            {
+                var rows = await _context.Inventories
+                    .Where(i => i.VariantId == oi.VariantId && i.WarehouseId == returnWarehouseId)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(i => i.StockQuantity, i => i.StockQuantity + oi.Quantity)
+                        .SetProperty(i => i.LastUpdated, now));
+
+                // 1 號倉還沒有這個規格的庫存資料 → 新增一筆
+                if (rows == 0)
+                {
+                    _context.Inventories.Add(new Inventory
+                    {
+                        WarehouseId = returnWarehouseId,
+                        VariantId = oi.VariantId,
+                        StockQuantity = oi.Quantity,
+                        SafetyStock = 0,
+                        LastUpdated = now
+                    });
+                }
+            }
+        }
+
+        // 逾時自動取消：找出「待付款、付款期限已過」的訂單，一筆一筆取消並還庫存
+        // 由背景服務 OrderTimeoutService 每分鐘呼叫一次；回傳這次取消了幾筆
+        public async Task<int> CancelExpiredOrdersAsync()
+        {
+            var now = DateTime.UtcNow;
+
+            // 1. 只拿編號，等一下一筆一筆處理（一筆失敗不影響其他筆）
+            var expiredIds = await _context.Orders
+                .Where(o => o.Status == "UNPAID" && o.PaymentDeadline < now)
+                .Select(o => o.OrderId)
+                .ToListAsync();
+
+            var cancelled = 0;
+            foreach (var orderId in expiredIds)
+            {
+                // 2. 每一筆用自己的交易：改狀態、還庫存、寫紀錄一起成功或一起失敗
+                await using var transaction = await _context.Database.BeginTransactionAsync();
+
+                // 3. 條件式 UPDATE：還是待付款、還是過期才取消
+                //    （剛好有人在這一刻付款成功 → 改了 0 列 → 跳過，不會把已付款的訂單取消）
+                var changed = await _context.Orders
+                    .Where(o => o.OrderId == orderId && o.Status == "UNPAID" && o.PaymentDeadline < now)
+                    .ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, "CANCELLED"));
+                if (changed == 0)
+                {
+                    await transaction.RollbackAsync();
+                    continue;
+                }
+
+                // 4. 還庫存（跟會員取消共用）
+                var items = await _context.OrderItems
+                    .Where(oi => oi.OrderId == orderId)
+                    .ToListAsync();
+                await RestockAsync(items, now);
+
+                // 5. 狀態紀錄：UNPAID → CANCELLED，由 SYSTEM 改（SYSTEM 的 ChangedById 一定是 null）
+                _context.OrderStatusLogs.Add(new OrderStatusLog
+                {
+                    OrderId = orderId,
+                    FromStatus = "UNPAID",
+                    ToStatus = "CANCELLED",
+                    ChangedByType = "SYSTEM",
+                    ChangedById = null,
+                    ChangedAt = now
+                });
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+                cancelled++;
+            }
+
+            return cancelled;
+        }
+
         // 付款（模擬）：待付款 → 已付款，新增付款紀錄
         public async Task<ServiceResponse<OrderDetailDto>> PayOrderAsync(long userId, long orderId, OrderPayDto dto)
         {
@@ -303,31 +387,9 @@ namespace prjMeteoStyle.Services.Orders
                 };
             }
 
-            // 每項商品：數量全部加回 1 號倉（下單時沒記錄從哪一倉扣，2026-12-11 決定一律還 1 號倉）
-            // 用「資料庫當下的值 + 數量」，不會蓋掉別人同時扣的庫存
-            const long returnWarehouseId = 1;
+            // 每項商品：數量全部加回 1 號倉（共用方法，逾時自動取消也用同一個）
             var now = DateTime.UtcNow;
-            foreach (var oi in order.OrderItems)
-            {
-                var rows = await _context.Inventories
-                    .Where(i => i.VariantId == oi.VariantId && i.WarehouseId == returnWarehouseId)
-                    .ExecuteUpdateAsync(s => s
-                        .SetProperty(i => i.StockQuantity, i => i.StockQuantity + oi.Quantity)
-                        .SetProperty(i => i.LastUpdated, now));
-
-                // 1 號倉還沒有這個規格的庫存資料 → 新增一筆
-                if (rows == 0)
-                {
-                    _context.Inventories.Add(new Inventory
-                    {
-                        WarehouseId = returnWarehouseId,
-                        VariantId = oi.VariantId,
-                        StockQuantity = oi.Quantity,
-                        SafetyStock = 0,
-                        LastUpdated = now
-                    });
-                }
-            }
+            await RestockAsync(order.OrderItems, now);
             // ===== 還庫存結束 =====
 
             var neworderstatus = new OrderStatusLog

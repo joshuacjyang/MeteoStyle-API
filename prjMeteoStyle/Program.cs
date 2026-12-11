@@ -42,6 +42,7 @@ builder.Services.AddScoped<IThemesService, ThemesService>();
 builder.Services.AddScoped<ICartService, CartService>();
 builder.Services.AddScoped<IFavoriteService, FavoriteService>();
 builder.Services.AddScoped<IOrderService, OrderService>();
+builder.Services.AddHostedService<OrderTimeoutService>(); // 每分鐘自動取消逾時未付款的訂單並還庫存
 
 // ================================
 // 註冊 Controller（含循環參考忽略）、HttpClient 與 OpenAPI

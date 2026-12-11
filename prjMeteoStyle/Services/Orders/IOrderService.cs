@@ -11,5 +11,6 @@ namespace prjMeteoStyle.Services.Orders
         Task<ServiceResponse<OrderDetailDto>> ConfirmReceiptAsync(long userId, long orderId);
         Task<ServiceResponse<OrderDetailDto>> CreateOrderAsync(long userId, OrderCreateDto dto);
         Task<ServiceResponse<OrderDetailDto>> PayOrderAsync(long userId, long orderId, OrderPayDto dto);
+        Task<int> CancelExpiredOrdersAsync();
     }
 }
