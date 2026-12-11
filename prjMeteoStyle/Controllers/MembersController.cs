@@ -288,6 +288,105 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     //==========================================================================
     
     [Authorize]
+    [HttpGet("me/body")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<MemberBodyResponse>> GetMyBody(CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentMemberId(out var memberId) || !await IsActiveMemberAsync(memberId, cancellationToken))
+        {
+            return Unauthorized();
+        }
+
+        var body = await context.UserStyleProfiles
+            .AsNoTracking()
+            .Where(profile => profile.UserId == memberId &&
+                (profile.HeightCm != null || profile.WeightKg != null || profile.ColdSensitivity != null))
+            .Select(profile => new MemberBodyResponse(
+                profile.HeightCm,
+                profile.WeightKg,
+                profile.ColdSensitivity,
+                DateTime.SpecifyKind(profile.UpdatedAt, DateTimeKind.Utc)))
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return body is null ? NoContent() : Ok(body);
+    }
+
+    [Authorize]
+    [HttpPut("me/body")]
+    public async Task<ActionResult<MemberBodyResponse>> SaveMyBody(
+        SaveMemberBodyRequest request, CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentMemberId(out var memberId) || !await IsActiveMemberAsync(memberId, cancellationToken))
+        {
+            return Unauthorized();
+        }
+
+        // 資料庫的身高和體重各存到小數點後一位。
+        var height = decimal.Round(request.Height!.Value, 1, MidpointRounding.AwayFromZero);
+        var weight = decimal.Round(request.Weight!.Value, 1, MidpointRounding.AwayFromZero);
+        var updatedAt = DateTime.UtcNow;
+
+        var updated = await UpdateBodyFieldsAsync(memberId, height, weight, request.ColdSensitivity, updatedAt, cancellationToken);
+        if (updated == 0)
+        {
+            var profile = new UserStyleProfile
+            {
+                UserId = memberId,
+                HeightCm = height,
+                WeightKg = weight,
+                ColdSensitivity = request.ColdSensitivity,
+                UpdatedAt = updatedAt
+            };
+            context.UserStyleProfiles.Add(profile);
+
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 })
+            {
+                // 另一個請求先建了同一個會員的資料，就改成更新該筆。
+                context.Entry(profile).State = EntityState.Detached;
+                await UpdateBodyFieldsAsync(memberId, height, weight, request.ColdSensitivity, updatedAt, cancellationToken);
+            }
+        }
+
+        return Ok(new MemberBodyResponse(height, weight, request.ColdSensitivity, updatedAt));
+    }
+
+    [Authorize]
+    [HttpDelete("me/body")]
+    public async Task<IActionResult> ClearMyBody(CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentMemberId(out var memberId) || !await IsActiveMemberAsync(memberId, cancellationToken))
+        {
+            return Unauthorized();
+        }
+
+        // 保留風格資料那一列，讓測驗和推薦仍能透過 profile_id 連回來。
+        await UpdateBodyFieldsAsync(memberId, null, null, null, DateTime.UtcNow, cancellationToken);
+        return NoContent();
+    }
+
+    private Task<bool> IsActiveMemberAsync(long memberId, CancellationToken cancellationToken)
+    {
+        return context.Users.AnyAsync(user => user.UserId == memberId && user.Status == "ACTIVE", cancellationToken);
+    }
+
+    private Task<int> UpdateBodyFieldsAsync(
+        long memberId, decimal? height, decimal? weight, int? coldSensitivity, DateTime updatedAt,
+        CancellationToken cancellationToken)
+    {
+        return context.UserStyleProfiles
+            .Where(profile => profile.UserId == memberId)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(profile => profile.HeightCm, height)
+                .SetProperty(profile => profile.WeightKg, weight)
+                .SetProperty(profile => profile.ColdSensitivity, coldSensitivity)
+                .SetProperty(profile => profile.UpdatedAt, updatedAt), cancellationToken);
+    }
+
+    [Authorize]
     [HttpGet("me/addresses")]   // GET /api/members/me/addresses：查詢目前登入會員的地址。
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<List<MemberAddressResponse>>> GetMyAddresses(CancellationToken cancellationToken)
