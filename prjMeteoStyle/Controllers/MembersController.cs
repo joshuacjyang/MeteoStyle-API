@@ -286,10 +286,50 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         return member is null ? Unauthorized() : Ok(member);
     }
     //==========================================================================
-
-    // PUT /api/members/me：用登入身分找出自己的會員編號，再儲存基本資料。
+    
     [Authorize]
-    [HttpPut("me")]
+    [HttpGet("me/addresses")]   // GET /api/members/me/addresses：查詢目前登入會員的地址。
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<List<MemberAddressResponse>>> GetMyAddresses(CancellationToken cancellationToken)
+    {
+        // 從登入身分取得會員編號。
+        if (!TryGetCurrentMemberId(out var memberId))
+        {
+            return Unauthorized();
+        }
+
+        // 確認這個會員帳號仍然是啟用狀態。
+        bool isActiveMember = await context.Users.AnyAsync(
+            user => user.UserId == memberId && user.Status == "ACTIVE",
+            cancellationToken);
+
+        if (!isActiveMember)
+        {
+            return Unauthorized();
+        }
+
+        // 只查這個會員的地址，預設地址排第一筆。
+        var addresses = await context.UserAddresses
+            .AsNoTracking()
+            .Where(address => address.UserId == memberId)
+            .OrderByDescending(address => address.IsDefault)
+            .ThenBy(address => address.AddressId)
+            .Select(address => new MemberAddressResponse(
+                address.AddressId,
+                address.RecipientName,
+                address.Phone,
+                address.CityDistrict,
+                address.AddressLine,
+                address.IsDefault))
+            .ToListAsync(cancellationToken);
+
+        return Ok(addresses);
+    }
+
+    //==========================================================================
+
+    [Authorize]
+    [HttpPut("me")]   // PUT /api/members/me：用登入身分找出自己的會員編號，再儲存基本資料。
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<MemberResponse>> UpdateMe(UpdateMemberRequest request, CancellationToken cancellationToken)
     {

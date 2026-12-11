@@ -121,3 +121,12 @@ public sealed record MemberResponse(
     string Gender,
     string? AvatarUrl,
     DateTime CreatedAt);
+
+// 定義 API 回傳給前端的一筆收件地址。
+public sealed record MemberAddressResponse(
+    long Id,              // 地址編號，之後用來指定要編輯或刪除哪一筆。
+    string Recipient,     // 收件人姓名。
+    string Phone,         // 收件電話，用文字保存開頭的 0。
+    string CityDistrict,  // 縣市和鄉鎮市區，例如「臺中市西屯區」。
+    string Street,        // 街道、門牌和樓層。
+    bool IsDefault);      // 是否為預設地址，值會是 true 或 false。
