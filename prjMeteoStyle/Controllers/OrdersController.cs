@@ -2,6 +2,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using prjMeteoStyle.Common;
+using prjMeteoStyle.DTOs.Orders;
 using prjMeteoStyle.Services.Orders;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
@@ -23,6 +24,20 @@ namespace prjMeteoStyle.Controllers
             string? text = User.FindFirstValue(JwtRegisteredClaimNames.Sub);
             return long.TryParse(text, out memberId);
         }
+        // POST /api/orders：用購物車下單
+        [HttpPost]
+        public async Task<IActionResult> CreateOrder(OrderCreateDto dto)
+        {
+            if (!TryGetMemberId(out long userId)) return Unauthorized();
+            var result = await _orderService.CreateOrderAsync(userId, dto);
+
+            if (result.Result == ServiceResult.BadRequest) return Problem(detail: result.Message, statusCode: 400);
+            if (result.Result == ServiceResult.Conflict) return Problem(detail: result.Message, statusCode: 409);
+
+            // 201 Created：告訴前端「新增成功」，並附上這筆訂單的網址（/api/orders/{orderId}）
+            return CreatedAtAction(nameof(GetOrderDetail), new { orderId = result.Data!.OrderId }, result.Data);
+        }
+
         [HttpGet]
         public async Task<IActionResult> GetOrders()
         {
@@ -41,6 +56,19 @@ namespace prjMeteoStyle.Controllers
                 return Problem(detail: "找不到這筆訂單", statusCode: 404);
             }
             return Ok(orderdetail);
+        }
+
+        // POST /api/orders/{orderId}/pay：模擬付款
+        [HttpPost("{orderId:long}/pay")]
+        public async Task<IActionResult> PayOrder(long orderId, OrderPayDto dto)
+        {
+            if (!TryGetMemberId(out long userId)) return Unauthorized();
+            var result = await _orderService.PayOrderAsync(userId, orderId, dto);
+
+            if (result.Result == ServiceResult.NotFound) return Problem(detail: result.Message, statusCode: 404);
+            if (result.Result == ServiceResult.Conflict) return Problem(detail: result.Message, statusCode: 409);
+
+            return Ok(result.Data);
         }
 
         [HttpPost("{orderId:long}/cancel")]
