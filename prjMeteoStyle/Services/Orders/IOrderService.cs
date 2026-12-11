@@ -1,4 +1,5 @@
-﻿using prjMeteoStyle.DTOs.Orders;
+﻿using prjMeteoStyle.Common;
+using prjMeteoStyle.DTOs.Orders;
 
 namespace prjMeteoStyle.Services.Orders
 {
@@ -6,5 +7,7 @@ namespace prjMeteoStyle.Services.Orders
     {
         Task<List<OrderSummaryDto>> GetOrdersAsync(long userId);
         Task<OrderDetailDto?> GetOrderDetailAsync(long userId, long orderId);
+        Task<ServiceResponse<OrderDetailDto>> CancelOrderAsync(long userId, long orderId);
+        Task<ServiceResponse<OrderDetailDto>> ConfirmReceiptAsync(long userId, long orderId);
     }
 }

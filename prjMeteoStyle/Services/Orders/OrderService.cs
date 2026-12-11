@@ -1,6 +1,8 @@
-﻿using prjMeteoStyle.Data;
+﻿using Microsoft.EntityFrameworkCore;
+using prjMeteoStyle.Common;
+using prjMeteoStyle.Data;
 using prjMeteoStyle.DTOs.Orders;
-using Microsoft.EntityFrameworkCore;
+using prjMeteoStyle.Models;
 
 namespace prjMeteoStyle.Services.Orders
 {
@@ -10,6 +12,86 @@ namespace prjMeteoStyle.Services.Orders
         public OrderService(MeteoStyleContext context)
         {
             _context = context;
+        }
+
+        public async Task<ServiceResponse<OrderDetailDto>> CancelOrderAsync(long userId, long orderId)
+        {
+            var order = await _context.Orders.Where(o => o.UserId == userId && o.OrderId == orderId).FirstOrDefaultAsync();
+            if (order == null)
+            {
+                return new ServiceResponse<OrderDetailDto>
+                {
+                    Result = ServiceResult.NotFound,
+                    Message = "訂單不存在"
+                };
+            }
+            if (order.Status != "UNPAID")
+            {
+                return new ServiceResponse<OrderDetailDto>
+                {
+                    Result = ServiceResult.Conflict,
+                    Message = "只有待付款的訂單可以取消"
+                };
+            }
+            order.Status = "CANCELLED";
+            var neworderstatus = new OrderStatusLog
+            {
+                FromStatus = "UNPAID",
+                ToStatus = "CANCELLED",
+                ChangedById = userId,
+                OrderId = order.OrderId,
+                ChangedByType = "MEMBER"
+            };
+            _context.OrderStatusLogs.Add(neworderstatus);
+            await _context.SaveChangesAsync();
+            return new ServiceResponse<OrderDetailDto>
+            {
+                Result = ServiceResult.Success,
+                Data = await GetOrderDetailAsync(userId, orderId)
+
+            };
+        }
+
+        public async Task<ServiceResponse<OrderDetailDto>> ConfirmReceiptAsync(long userId, long orderId)
+        {
+            var order = await _context.Orders.Include(o => o.Shipment).Where(o => o.UserId == userId && o.OrderId == orderId)
+                                            .FirstOrDefaultAsync();
+            if (order == null)
+            {
+                return new ServiceResponse<OrderDetailDto>
+                {
+                    Result = ServiceResult.NotFound,
+                    Message = "訂單不存在"
+                };
+            }
+
+            if (order.Status != "SHIPPING"
+                || order.Shipment == null
+                || order.Shipment.Status != "DELIVERED")
+            {
+                return new ServiceResponse<OrderDetailDto>
+                {
+                    Result = ServiceResult.Conflict,
+                    Message = "訂單狀態產生衝突"
+                };
+            }
+            order.Status = "COMPLETED";
+            order.CompletedAt = DateTime.UtcNow;
+            var neworder = new OrderStatusLog
+            {
+                FromStatus = "SHIPPING",
+                ToStatus = "COMPLETED",
+                ChangedById = order.UserId,
+                ChangedByType = "MEMBER",
+                OrderId=orderId
+            };
+            _context.OrderStatusLogs.Add(neworder);
+            await _context.SaveChangesAsync();
+            return new ServiceResponse<OrderDetailDto>
+            {
+                Result = ServiceResult.Success,
+                Data = await GetOrderDetailAsync(userId, orderId)
+            };
         }
 
         public async Task<OrderDetailDto?> GetOrderDetailAsync(long userId, long orderId)
