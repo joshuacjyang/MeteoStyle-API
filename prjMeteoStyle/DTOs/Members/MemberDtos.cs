@@ -131,8 +131,8 @@ public sealed record MemberAddressResponse(
     string Street,        // 街道、門牌和樓層。
     bool IsDefault);      // 是否為預設地址，值會是 true 或 false。
 
-// 接收地址簿表單送來的新增資料。
-public sealed class CreateMemberAddressRequest
+// 接收地址簿表單送來的新增或修改資料。
+public sealed class SaveMemberAddressRequest
 {
     [Required(ErrorMessage = "請填收件人")]
     [StringLength(80, ErrorMessage = "收件人最多 80 個字元")]

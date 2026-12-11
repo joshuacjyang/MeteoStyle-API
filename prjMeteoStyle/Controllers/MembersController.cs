@@ -330,7 +330,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
    
     [Authorize]
     [HttpPost("me/addresses")]   // POST /api/members/me/addresses：新增目前登入會員的收件地址。
-    public async Task<ActionResult<MemberAddressResponse>> CreateMyAddress(CreateMemberAddressRequest request,CancellationToken cancellationToken)
+    public async Task<ActionResult<MemberAddressResponse>> CreateMyAddress(SaveMemberAddressRequest request, CancellationToken cancellationToken)
     {
         // 從登入身分取得會員編號。
         if (!TryGetCurrentMemberId(out var memberId))
@@ -391,6 +391,61 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             address.IsDefault);
 
         return StatusCode(StatusCodes.Status201Created, response);
+    }
+    //==========================================================================
+
+    [Authorize]
+    [HttpPut("me/addresses/{addressId:long}")]  // PUT /api/members/me/addresses/{addressId}：修改目前登入會員的指定地址。
+    public async Task<ActionResult<MemberAddressResponse>> UpdateMyAddress( long addressId, SaveMemberAddressRequest request,CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentMemberId(out var memberId))
+        {
+            return Unauthorized();
+        }
+
+        bool isActiveMember = await context.Users.AnyAsync(
+            user => user.UserId == memberId && user.Status == "ACTIVE",
+            cancellationToken);
+
+        if (!isActiveMember)
+        {
+            return Unauthorized();
+        }
+
+        // 必須同時符合地址編號和登入會員編號，才是這位會員能修改的地址。
+        var address = await context.UserAddresses.SingleOrDefaultAsync(
+            item => item.AddressId == addressId && item.UserId == memberId,
+            cancellationToken);
+
+        if (address is null)
+        {
+            return NotFound();
+        }
+
+        address.RecipientName = request.Recipient.Trim();
+        address.Phone = request.Phone;
+        address.CityDistrict = request.CityDistrict.Trim();
+        address.AddressLine = request.Street.Trim();
+
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // 如果另一個請求剛好刪掉這筆地址，回傳找不到。
+            return NotFound();
+        }
+
+        var response = new MemberAddressResponse(
+            address.AddressId,
+            address.RecipientName,
+            address.Phone,
+            address.CityDistrict,
+            address.AddressLine,
+            address.IsDefault);
+
+        return Ok(response);
     }
 
     //==========================================================================
