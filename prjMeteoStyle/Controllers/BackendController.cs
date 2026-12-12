@@ -504,7 +504,10 @@ namespace prjMeteoStyle.Controllers
 
             var posts = rawPosts.Select(p =>
             {
-                string authorName = p.SourceType?.ToUpperInvariant() == "ADMIN" || p.SourceType == "官方"
+                string srcUpper = (p.SourceType ?? "MEMBER").ToUpperInvariant();
+                bool isOfficial = srcUpper == "OFFICIAL" || srcUpper == "ADMIN" || p.AuthorUserId == null || p.AuthorUserId == 0;
+
+                string authorName = isOfficial
                     ? $"官方管理員 #{p.AuthorAdminId ?? 1}"
                     : (p.AuthorUserId.HasValue && userMap.TryGetValue(p.AuthorUserId.Value, out var uName)
                         ? uName
@@ -520,7 +523,7 @@ namespace prjMeteoStyle.Controllers
                 {
                     outfitId = p.OutfitId,
                     postCode = $"POST-{p.OutfitId:D5}",
-                    sourceType = p.SourceType ?? "USER",
+                    sourceType = isOfficial ? "OFFICIAL" : "USER",
                     authorName,
                     title = p.Title ?? string.Empty,
                     description = p.Description ?? string.Empty,
@@ -653,14 +656,45 @@ namespace prjMeteoStyle.Controllers
                     savedImageUrl = $"/images/outfits/{fileName}";
                 }
 
+                // 自動讀取資料庫既有的官方貼文 SourceType（例如 "OFFICIAL"），避免觸發 CK_OUTFIT_POSTS_source_type 衝突
+                string dbOfficialSourceType = await _db.OutfitPosts
+                    .AsNoTracking()
+                    .Where(p => p.AuthorAdminId != null || p.AuthorUserId == null || p.AuthorUserId == 0)
+                    .Select(p => p.SourceType)
+                    .FirstOrDefaultAsync() ?? "OFFICIAL";
+
+                // 自動讀取資料庫既有的合法 Occasion 值並比對，避免觸發 CK_OUTFIT_POSTS_occasion 衝突（該欄位允許 Null）
+                var existingOccasions = await _db.OutfitPosts
+                    .AsNoTracking()
+                    .Where(p => p.Occasion != null && p.Occasion != "")
+                    .Select(p => p.Occasion!)
+                    .Distinct()
+                    .ToListAsync();
+
+                string mappedOccasion = (occasion ?? "").Trim() switch
+                {
+                    "日常" => "CASUAL",
+                    "通勤" => "COMMUTE",
+                    "戶外" => "OUTDOOR",
+                    "約會" => "DATE",
+                    _ => (occasion ?? "").Trim().ToUpperInvariant()
+                };
+
+                string? finalOccasion = null;
+                if (existingOccasions.Count > 0)
+                {
+                    finalOccasion = existingOccasions.FirstOrDefault(x => x.Equals(mappedOccasion, StringComparison.OrdinalIgnoreCase))
+                                 ?? existingOccasions.FirstOrDefault();
+                }
+
                 var post = new OutfitPost
                 {
-                    SourceType = "ADMIN",
+                    SourceType = dbOfficialSourceType,
                     AuthorAdminId = validAdminId,
                     Title = title.Trim(),
                     Description = string.IsNullOrWhiteSpace(description) ? "官方精選氣候穿搭示範" : description.Trim(),
                     ThemeId = validThemeId,
-                    Occasion = string.IsNullOrWhiteSpace(occasion) ? "日常" : occasion.Trim(),
+                    Occasion = finalOccasion,
                     ShowBodyInfo = false,
                     Status = "PUBLISHED",
                     LikeCount = 0,
