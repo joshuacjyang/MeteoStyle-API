@@ -130,6 +130,7 @@ namespace prjMeteoStyle.Services.Products
                                                  {
                                                      ProductId = p.ProductId,
                                                      ProductName = p.ProductName,
+                                                     BrandId = p.BrandId,
                                                      BrandName = p.Brand.BrandName,
                                                      BasePrice = p.BasePrice,
                                                      SalePrice = p.SalePrice,

@@ -7,6 +7,7 @@
         public decimal BasePrice { get; set; }
         public decimal? SalePrice { get; set; }
 
+        public long BrandId { get; set; }
         public string BrandName { get; set; } = null!;
         public string CategoryName { get; set; } = null!;
 

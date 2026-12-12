@@ -16,12 +16,12 @@ namespace prjMeteoStyle.Services.Carts
             _context = context;
         }
 
-        public async Task<ServiceResponse<CartAddResultDto>> AddItemAsync(long userId, CartItemAddDto dto)
+        public async Task<ServiceResponse<CartItemResultDto>> AddItemAsync(long userId, CartItemAddDto dto)
         {
             var userExists = await _context.Users.AnyAsync(u => u.UserId == userId);
             if (!userExists)
             {
-                return new ServiceResponse<CartAddResultDto>
+                return new ServiceResponse<CartItemResultDto>
                 {
                     Result = ServiceResult.NotFound,
                     Message = "會員不存在"
@@ -38,12 +38,12 @@ namespace prjMeteoStyle.Services.Carts
             })
             .FirstOrDefaultAsync();
 
-            if (variant == null) return new ServiceResponse<CartAddResultDto>
+            if (variant == null) return new ServiceResponse<CartItemResultDto>
             {
                 Result = ServiceResult.NotFound,
                 Message = "規格不存在"
             };
-            if (variant.IsActive == false || variant.ProductStatus != "ON_SALE") return new ServiceResponse<CartAddResultDto>
+            if (variant.IsActive == false || variant.ProductStatus != "ON_SALE") return new ServiceResponse<CartItemResultDto>
             {
                 Result = ServiceResult.BadRequest,
                 Message = "此商品目前無法購買"
@@ -60,7 +60,7 @@ namespace prjMeteoStyle.Services.Carts
 
             if (variant.Stock == 0)
             {
-                return new ServiceResponse<CartAddResultDto>
+                return new ServiceResponse<CartItemResultDto>
                 {
                     Result = ServiceResult.Conflict,
                     Message = "此規格已售完"
@@ -70,7 +70,7 @@ namespace prjMeteoStyle.Services.Carts
             var canAdd = variant.Stock - inCart;
             if (canAdd <= 0)
             {
-                return new ServiceResponse<CartAddResultDto>
+                return new ServiceResponse<CartItemResultDto>
                 {
                     Result = ServiceResult.Conflict,
                     Message = "購物車數量已達庫存上限"
@@ -105,14 +105,14 @@ namespace prjMeteoStyle.Services.Carts
             await _context.SaveChangesAsync();
 
 
-            return new ServiceResponse<CartAddResultDto>
+            return new ServiceResponse<CartItemResultDto>
             {
                 Result = ServiceResult.Success,
                 Message = $"已加入 {addQty} 件",
-                Data = new CartAddResultDto
+                Data = new CartItemResultDto
                 {
                     RequestedQuantity = dto.Quantity,
-                    AddedQuantity = addQty,
+                    ActualQuantity = addQty,
                     Cart = await GetCartAsync(userId) ?? new CartDto()
                 }
             };
@@ -152,6 +152,103 @@ namespace prjMeteoStyle.Services.Carts
                 TotalQuantity = available.Sum(i => i.Quantity),
                 Subtotal = available.Sum(i => i.UnitPrice * i.Quantity)
             };
+        }
+
+        public async Task<ServiceResponse<CartItemResultDto>> UpdateItemAsync(long userId, long variantId, CartItemUpdateDto dto)
+        {
+            var userExists = await _context.Users.AnyAsync(u => u.UserId == userId);
+            if (!userExists)
+            {
+                return new ServiceResponse<CartItemResultDto>
+                {
+                    Result = ServiceResult.NotFound,
+                    Message = "會員不存在"
+                };
+            }
+
+            var item = await _context.CartItems
+                .FirstOrDefaultAsync(ci => ci.Cart.UserId == userId && ci.VariantId == variantId);
+            if (item == null)
+            {
+                return new ServiceResponse<CartItemResultDto>
+                {
+                    Result = ServiceResult.NotFound,
+                    Message = "購物車裡沒有這個規格"
+                };
+            }
+
+            
+            var variant = await _context.ProductVariants
+           .Where(v => v.VariantId == variantId)
+           .Select(v => new
+           {
+               v.IsActive,
+               ProductStatus = v.Product.Status,
+               Stock = v.Inventories.Sum(i => i.StockQuantity)
+           }).FirstOrDefaultAsync();
+
+            if (variant == null || variant.IsActive == false || variant.ProductStatus != "ON_SALE") return new ServiceResponse<CartItemResultDto>
+            {
+                Result = ServiceResult.BadRequest,
+                Message = "此商品目前無法購買"
+            };
+            if (variant.Stock == 0)
+            {
+                return new ServiceResponse<CartItemResultDto>
+                {
+                    Result = ServiceResult.Conflict,
+                    Message = "此規格已售完"
+                };
+            }
+            
+            var actualQty = Math.Min(dto.Quantity, variant.Stock);
+
+           
+            item.Quantity = actualQty;                 
+            item.UpdatedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
+
+            return new ServiceResponse<CartItemResultDto>
+            {
+                Result = ServiceResult.Success,
+                Message = $"數量已改為 {actualQty} 件",
+                Data = new CartItemResultDto
+                {
+                    RequestedQuantity = dto.Quantity,
+                    ActualQuantity = actualQty,
+                    Cart = await GetCartAsync(userId) ?? new CartDto()
+                }
+            };
+        }
+        public async Task<ServiceResponse<CartDto>> RemoveItemAsync(long userId, long variantId)
+        {
+            var userExists = 
+               await _context.Users.AnyAsync(u => u.UserId == userId);
+            if (!userExists) return new ServiceResponse<CartDto>
+            {
+                Result = ServiceResult.NotFound,
+                Message = "會員不存在"
+            };
+
+            var item = await _context.CartItems
+                .FirstOrDefaultAsync(ci => ci.Cart.UserId == userId && ci.VariantId == variantId);
+            if (item == null)
+            {
+                return new ServiceResponse<CartDto>
+                {
+                    Result = ServiceResult.NotFound,
+                    Message = "購物車裡沒有這個規格"
+                };
+            }
+            _context.CartItems.Remove(item);
+            await _context.SaveChangesAsync();
+            return new ServiceResponse<CartDto>
+            {
+                Result = ServiceResult.Success,
+                Message = "已從購物車移除",
+                Data = await GetCartAsync(userId) ?? new CartDto()
+            };
+
         }
     }
 }
