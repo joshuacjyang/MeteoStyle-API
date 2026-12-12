@@ -232,15 +232,21 @@ namespace prjMeteoStyle.Controllers
         }
 
         // =========================================================================
-        // 0-1. 後台總覽 Dashboard 統計資料 (GET: /api/backend/overview)
+        // 0-1. 後台總覽 Dashboard 統計資料與 Chart.js 銷售報表 (GET: /api/backend/overview)
         // =========================================================================
         [HttpGet("overview")]
-        public async Task<IActionResult> GetOverview()
+        public async Task<IActionResult> GetOverview([FromQuery] int days = 7)
         {
+            if (days != 7 && days != 14 && days != 30) days = 7;
+
             var memberCount = await _db.Users.CountAsync();
             var productCount = await _db.Products.CountAsync();
             var pendingOrderCount = await _db.Orders
                 .CountAsync(o => o.Status == "PENDING" || o.Status == "PROCESSING" || o.Status == "待處理" || o.Status == "處理中");
+
+            var totalRevenue = await _db.Orders
+                .Where(o => o.Status != "CANCELLED" && o.Status != "已取消")
+                .SumAsync(o => (decimal?)o.TotalAmount) ?? 0m;
 
             var recentOrders = await _db.Orders
                 .AsNoTracking()
@@ -302,6 +308,68 @@ namespace prjMeteoStyle.Controllers
                 })
                 .ToListAsync();
 
+            var startDate = DateTime.Today.AddDays(-(days - 1));
+            var validOrders = await _db.Orders
+                .AsNoTracking()
+                .Where(o => o.CreatedAt >= startDate && o.Status != "CANCELLED" && o.Status != "已取消")
+                .Select(o => new { o.CreatedAt, o.TotalAmount })
+                .ToListAsync();
+
+            var ordersByDate = validOrders
+                .GroupBy(o => o.CreatedAt.Date)
+                .ToDictionary(
+                    g => g.Key,
+                    g => new
+                    {
+                        amount = g.Sum(x => x.TotalAmount),
+                        count = g.Count()
+                    });
+
+            var dailySalesTrend = Enumerable.Range(0, days)
+                .Select(offset =>
+                {
+                    var d = startDate.AddDays(offset);
+                    ordersByDate.TryGetValue(d, out var stat);
+                    return new
+                    {
+                        date = d.ToString("MM/dd"),
+                        salesAmount = stat?.amount ?? 0m,
+                        orderCount = stat?.count ?? 0
+                    };
+                })
+                .ToList();
+
+            var categorySales = await (
+                from oi in _db.OrderItems.AsNoTracking()
+                join v in _db.ProductVariants.AsNoTracking() on oi.VariantId equals v.VariantId
+                join p in _db.Products.AsNoTracking() on v.ProductId equals p.ProductId
+                join c in _db.Categories.AsNoTracking() on p.CategoryId equals c.CategoryId
+                group oi by c.CategoryName into g
+                orderby g.Sum(x => x.Quantity * x.UnitPrice) descending
+                select new
+                {
+                    categoryName = g.Key,
+                    amount = g.Sum(x => x.Quantity * x.UnitPrice),
+                    qty = g.Sum(x => x.Quantity)
+                })
+                .ToListAsync();
+
+            if (categorySales.Count == 0)
+            {
+                categorySales = await (
+                    from p in _db.Products.AsNoTracking()
+                    join c in _db.Categories.AsNoTracking() on p.CategoryId equals c.CategoryId
+                    group p by c.CategoryName into g
+                    orderby g.Count() descending
+                    select new
+                    {
+                        categoryName = g.Key,
+                        amount = g.Sum(x => x.BasePrice),
+                        qty = g.Count()
+                    })
+                    .ToListAsync();
+            }
+
             return Ok(new
             {
                 success = true,
@@ -309,11 +377,14 @@ namespace prjMeteoStyle.Controllers
                 {
                     memberCount,
                     productCount,
-                    pendingOrderCount
+                    pendingOrderCount,
+                    totalRevenue
                 },
                 recentOrders,
                 topProducts = topSales,
-                topPosts
+                topPosts,
+                dailySalesTrend,
+                categorySales
             });
         }
 
@@ -597,7 +668,6 @@ namespace prjMeteoStyle.Controllers
             });
         }
 
-        // 支援圖片上傳到後端 wwwroot/images/outfits 新資料夾並建立官方穿搭貼文
         [HttpPost("community/posts")]
         public async Task<IActionResult> CreateOfficialPost(
             [FromForm] string? title,
@@ -639,7 +709,6 @@ namespace prjMeteoStyle.Controllers
                     if (!allowedExts.Contains(ext))
                         return BadRequest(new { success = false, message = "僅支援 jpg、png、webp 或 gif 格式的圖片" });
 
-                    // 在後端 wwwroot/images/outfits 建立專屬資料夾並實體存檔
                     string webRoot = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
                     string uploadFolder = Path.Combine(webRoot, "images", "outfits");
                     if (!Directory.Exists(uploadFolder))
@@ -656,14 +725,12 @@ namespace prjMeteoStyle.Controllers
                     savedImageUrl = $"/images/outfits/{fileName}";
                 }
 
-                // 自動讀取資料庫既有的官方貼文 SourceType（例如 "OFFICIAL"），避免觸發 CK_OUTFIT_POSTS_source_type 衝突
                 string dbOfficialSourceType = await _db.OutfitPosts
                     .AsNoTracking()
                     .Where(p => p.AuthorAdminId != null || p.AuthorUserId == null || p.AuthorUserId == 0)
                     .Select(p => p.SourceType)
                     .FirstOrDefaultAsync() ?? "OFFICIAL";
 
-                // 自動讀取資料庫既有的合法 Occasion 值並比對，避免觸發 CK_OUTFIT_POSTS_occasion 衝突（該欄位允許 Null）
                 var existingOccasions = await _db.OutfitPosts
                     .AsNoTracking()
                     .Where(p => p.Occasion != null && p.Occasion != "")
@@ -1752,6 +1819,122 @@ namespace prjMeteoStyle.Controllers
 
             var bytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(sb.ToString())).ToArray();
             return File(bytes, "text/csv; charset=utf-8", $"meteostyle-inventory-{DateTime.Now:yyyyMMdd}.csv");
+        }
+
+        // =========================================================================
+        // 7. 經濟部商工行政資料開放平臺 - 統一編號查詢代理 (GET: /api/backend/company-lookup/{vat})
+        // =========================================================================
+        [HttpGet("company-lookup/{vat}")]
+        public async Task<IActionResult> LookupCompanyByVat(string vat)
+        {
+            string cleanVat = (vat ?? string.Empty).Trim();
+            if (cleanVat.Length != 8 || !cleanVat.All(char.IsDigit))
+                return BadRequest(new { success = false, message = "統一編號必須為 8 碼純數字" });
+
+            var client = _httpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(12);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (MeteoStyle-Admin)");
+
+            string companyApiUrl =
+                $"https://data.gcis.nat.gov.tw/od/data/api/59536A3C-39D6-4845-A6C8-7F6862161743?$format=json&$filter=Business_Accounting_NO%20eq%20{cleanVat}&$skip=0&$top=1";
+
+            string businessApiUrl =
+                $"https://data.gcis.nat.gov.tw/od/data/api/7E6AFA72-AD6A-46D3-8681-ED77951D912D?$format=json&$filter=President_No%20eq%20{cleanVat}&$skip=0&$top=1";
+
+            string g0vFallbackUrl = $"https://company.g0v.ronny.tw/api/show/{cleanVat}";
+
+            try
+            {
+                var res1 = await client.GetAsync(companyApiUrl);
+                if (res1.IsSuccessStatusCode)
+                {
+                    string json1 = await res1.Content.ReadAsStringAsync();
+                    if (!string.IsNullOrWhiteSpace(json1) && json1.TrimStart().StartsWith("["))
+                    {
+                        using var doc = JsonDocument.Parse(json1);
+                        if (doc.RootElement.GetArrayLength() > 0)
+                        {
+                            var item = doc.RootElement[0];
+                            string name = GetJsonStr(item, "Company_Name");
+                            if (!string.IsNullOrWhiteSpace(name))
+                            {
+                                return Ok(new
+                                {
+                                    success = true,
+                                    source = "經濟部商工行政資料開放平臺（公司登記）",
+                                    vat = cleanVat,
+                                    companyName = name,
+                                    responsibleName = GetJsonStr(item, "Responsible_Name"),
+                                    address = GetJsonStr(item, "Company_Location"),
+                                    statusDesc = GetJsonStr(item, "Company_Status_Desc")
+                                });
+                            }
+                        }
+                    }
+                }
+
+                var res2 = await client.GetAsync(businessApiUrl);
+                if (res2.IsSuccessStatusCode)
+                {
+                    string json2 = await res2.Content.ReadAsStringAsync();
+                    if (!string.IsNullOrWhiteSpace(json2) && json2.TrimStart().StartsWith("["))
+                    {
+                        using var doc = JsonDocument.Parse(json2);
+                        if (doc.RootElement.GetArrayLength() > 0)
+                        {
+                            var item = doc.RootElement[0];
+                            string name = GetJsonStr(item, "Business_Name");
+                            if (!string.IsNullOrWhiteSpace(name))
+                            {
+                                return Ok(new
+                                {
+                                    success = true,
+                                    source = "經濟部商工行政資料開放平臺（商業登記）",
+                                    vat = cleanVat,
+                                    companyName = name,
+                                    responsibleName = GetJsonStr(item, "Responsible_Name"),
+                                    address = GetJsonStr(item, "Business_Address"),
+                                    statusDesc = GetJsonStr(item, "Business_Current_Status_Desc")
+                                });
+                            }
+                        }
+                    }
+                }
+
+                var res3 = await client.GetAsync(g0vFallbackUrl);
+                if (res3.IsSuccessStatusCode)
+                {
+                    string json3 = await res3.Content.ReadAsStringAsync();
+                    using var doc = JsonDocument.Parse(json3);
+                    if (doc.RootElement.TryGetProperty("data", out var dataEl) && dataEl.ValueKind == JsonValueKind.Object)
+                    {
+                        string name = GetJsonStr(dataEl, "公司名稱", "商業名稱", "名稱");
+                        if (!string.IsNullOrWhiteSpace(name))
+                        {
+                            return Ok(new
+                            {
+                                success = true,
+                                source = "經濟部商工開放資料鏡像",
+                                vat = cleanVat,
+                                companyName = name,
+                                responsibleName = GetJsonStr(dataEl, "負責人姓名", "代表人姓名"),
+                                address = GetJsonStr(dataEl, "公司所在地", "營業地址", "地址"),
+                                statusDesc = GetJsonStr(dataEl, "公司狀況", "現況")
+                            });
+                        }
+                    }
+                }
+
+                return NotFound(new
+                {
+                    success = false,
+                    message = $"查無統一編號「{cleanVat}」的公司或商業登記資料（或本機 IP 尚未申請經濟部 API 白名單）"
+                });
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { success = false, message = $"查詢統編例外：{ex.Message}" });
+            }
         }
 
         // =========================================================================
