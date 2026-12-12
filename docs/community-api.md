@@ -136,7 +136,18 @@
 ## 照片
 
 寫法照會員大頭貼：存在 `wwwroot/outfit-images/`（已在 .gitignore 排除，不進版控），檔名是隨機 GUID，
-`OUTFIT_IMAGES.image_url` 存 `/api/outfits/images/{檔名}`。不需要 `UseStaticFiles`，Program.cs 不用改。
+`OUTFIT_IMAGES.image_url` 存 `/api/outfits/images/{檔名}`，例如 `/api/outfits/images/m3-…….jpg`。
+
+**照片只能從 API 讀，不能從 `/outfit-images/…` 直接下載。** Program.cs 開了 `app.UseStaticFiles()`，
+wwwroot 底下有副檔名的檔案都能直接下載，會繞過下面的權限規則（草稿、退回、隱藏的照片也拿得到；
+2026-12-09 在 JRY 分支實測過，連 Windows 的短檔名 `M1-8BF~1.JPG` 都能下載）。所以硬碟上的檔名把「.」換成「_」，
+例如 `m3-……_jpg`，沒有副檔名，`UseStaticFiles` 一律回 404。網址上的檔名不變，資料庫不用改。
+
+- 舊版存的照片（檔名是 `.jpg`／`.png`／`.webp` 結尾）在網站啟動時自動改名；啟動後才複製進資料夾的舊檔，
+  第一次被 API 讀到時改名，在那之前仍然能直接下載。
+- **不要**把 `UseStaticFiles` 設成 `ServeUnknownFileTypes = true` 或給 `DefaultContentType`，否則這層保護就沒了。
+- 要放公開圖（例如官方示範穿搭的照片）請放在 wwwroot 的其他資料夾（例如 `wwwroot/pictures/outfits/`），
+  不要放進 `outfit-images/`。後台建官方貼文時可以直接填這種站內路徑；會員只能用自己上傳的照片。
 
 - 上傳：只收 JPG／PNG／WebP（看檔頭，不看副檔名與 Content-Type），5 MB 以內，一次一張。
   檢查順序：401／403 → 415（不是 multipart）→ 413（太大）→ 400（不是剛好一個 `image`）→ 400（不是圖）。
@@ -192,3 +203,12 @@
 
 沒有測到的：組長正式的 dev／main 合併結果（Program.cs 三方都有改，合併時要保留三邊的註冊）；
 真實手機拍的照片（EXIF 轉正只用程式產生的圖測過）。
+
+### 2026-12-09 補驗（JRY 開了 UseStaticFiles 之後的照片權限）
+
+JRY 分支（2950eb4，已合併 YCK、WHC、HCJ）開了 `app.UseStaticFiles()`。在暫存資料夾用這個版本跑共用資料庫複本：
+
+- 修正前：會員上傳一張還沒發文的照片，API 正確回 404，但匿名者從 `/outfit-images/{檔名}` 和短檔名都能下載。
+- 修正後：同樣的照片試了 13 種路徑寫法（大小寫、`//`、`%5C`、結尾加點或空白、`::$DATA`、`./`、`../`、短檔名），
+  全部 404；啟動時舊檔自動改名，改名後原本的兩個路徑也變成 404。
+- HTTP 端到端 56 項全過（含上一輪加的 8 項照片擁有者檢查）。
