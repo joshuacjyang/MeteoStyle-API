@@ -232,6 +232,253 @@ namespace prjMeteoStyle.Controllers
         }
 
         // =========================================================================
+        // 0-1. 後台總覽 Dashboard 統計資料 (GET: /api/backend/overview)
+        // =========================================================================
+        [HttpGet("overview")]
+        public async Task<IActionResult> GetOverview()
+        {
+            var memberCount = await _db.Users.CountAsync();
+            var productCount = await _db.Products.CountAsync();
+            var pendingOrderCount = await _db.Orders
+                .CountAsync(o => o.Status == "PENDING" || o.Status == "PROCESSING" || o.Status == "待處理" || o.Status == "處理中");
+
+            var recentOrders = await _db.Orders
+                .AsNoTracking()
+                .OrderByDescending(o => o.OrderId)
+                .Take(5)
+                .Select(o => new
+                {
+                    o.OrderId,
+                    orderNo = $"ORD-{o.OrderId:D6}",
+                    orderDate = o.CreatedAt,
+                    memberName = $"會員 #{o.UserId}",
+                    totalAmount = o.TotalAmount,
+                    status = o.Status
+                })
+                .ToListAsync();
+
+            var topSales = await (
+                from oi in _db.OrderItems.AsNoTracking()
+                join v in _db.ProductVariants.AsNoTracking() on oi.VariantId equals v.VariantId
+                join p in _db.Products.AsNoTracking() on v.ProductId equals p.ProductId
+                group oi by new { p.ProductId, p.ProductName } into g
+                orderby g.Sum(x => x.Quantity) descending
+                select new
+                {
+                    productId = g.Key.ProductId,
+                    productName = g.Key.ProductName,
+                    soldQty = g.Sum(x => x.Quantity)
+                })
+                .Take(3)
+                .ToListAsync();
+
+            if (topSales.Count == 0)
+            {
+                topSales = await _db.Products
+                    .AsNoTracking()
+                    .OrderByDescending(p => p.ProductId)
+                    .Take(3)
+                    .Select(p => new
+                    {
+                        productId = p.ProductId,
+                        productName = p.ProductName,
+                        soldQty = 0
+                    })
+                    .ToListAsync();
+            }
+
+            var rawPosts = await _db.OutfitPosts
+                .AsNoTracking()
+                .Take(20)
+                .ToListAsync();
+
+            var topPosts = rawPosts
+                .Select((p, idx) =>
+                {
+                    var t = p.GetType();
+                    var idObj = t.GetProperty("OutfitPostId")?.GetValue(p)
+                             ?? t.GetProperty("PostId")?.GetValue(p)
+                             ?? (idx + 1);
+                    var titleObj = t.GetProperty("Title")?.GetValue(p)
+                                ?? t.GetProperty("Content")?.GetValue(p)
+                                ?? t.GetProperty("Caption")?.GetValue(p)
+                                ?? t.GetProperty("Description")?.GetValue(p);
+                    var likesObj = t.GetProperty("LikeCount")?.GetValue(p)
+                                ?? t.GetProperty("LikesCount")?.GetValue(p);
+                    var commentsObj = t.GetProperty("CommentCount")?.GetValue(p)
+                                   ?? t.GetProperty("CommentsCount")?.GetValue(p);
+
+                    return new
+                    {
+                        postId = Convert.ToInt64(idObj),
+                        title = !string.IsNullOrWhiteSpace(titleObj?.ToString()) ? titleObj.ToString()! : $"穿搭貼文 #{idObj}",
+                        likeCount = likesObj != null ? Convert.ToInt32(likesObj) : 0,
+                        commentCount = commentsObj != null ? Convert.ToInt32(commentsObj) : 0
+                    };
+                })
+                .OrderByDescending(x => x.likeCount)
+                .ThenByDescending(x => x.postId)
+                .Take(3)
+                .ToList();
+
+            return Ok(new
+            {
+                success = true,
+                stats = new
+                {
+                    memberCount,
+                    productCount,
+                    pendingOrderCount
+                },
+                recentOrders,
+                topProducts = topSales,
+                topPosts
+            });
+        }
+
+        // =========================================================================
+        // 0-2. 會員管理 CRUD (USERS 資料表串接，零 CS1061 屬性差異相容)
+        // =========================================================================
+        [HttpGet("members")]
+        public async Task<IActionResult> GetMembers()
+        {
+            var rawUsers = await _db.Users
+                .AsNoTracking()
+                .OrderBy(u => u.UserId)
+                .ToListAsync();
+
+            var list = rawUsers.Select(u =>
+            {
+                var name = GetEntityPropStr(u, "FullName", "Name", "DisplayName", "Username", "Account");
+                if (string.IsNullOrWhiteSpace(name)) name = $"會員 #{u.UserId}";
+
+                var email = GetEntityPropStr(u, "Email", "Mail");
+                var phone = GetEntityPropStr(u, "Phone", "PhoneNumber", "Mobile");
+                var createdAt = GetEntityPropValue(u, "CreatedAt", "RegisterDate", "CreatedDate") ?? DateTime.Now;
+
+                bool isActive = true;
+                var activeVal = GetEntityPropValue(u, "IsActive", "Active");
+                if (activeVal is bool b)
+                {
+                    isActive = b;
+                }
+                else
+                {
+                    var statusStr = GetEntityPropStr(u, "Status").ToUpperInvariant();
+                    if (statusStr == "INACTIVE" || statusStr == "DISABLED" || statusStr == "SUSPENDED" || statusStr == "0" || statusStr == "停用")
+                        isActive = false;
+                }
+
+                return new
+                {
+                    userId = u.UserId,
+                    memberCode = $"U{u.UserId:D10}",
+                    name,
+                    email,
+                    phone,
+                    createdAt,
+                    isActive,
+                    statusLabel = isActive ? "啟用" : "停用"
+                };
+            }).ToList();
+
+            return Ok(new { success = true, members = list });
+        }
+
+        [HttpPost("members")]
+        public async Task<IActionResult> CreateMember([FromBody] System.Text.Json.JsonElement rawBody)
+        {
+            var body = UnwrapJsonBody(rawBody);
+            string name = GetJsonStr(body, "name", "Name", "fullName", "FullName", "username", "Username");
+            string email = GetJsonStr(body, "email", "Email");
+            string phone = GetJsonStr(body, "phone", "Phone", "phoneNumber", "PhoneNumber");
+            bool isActive = true;
+            if (body.ValueKind == System.Text.Json.JsonValueKind.Object && body.TryGetProperty("isActive", out var actProp))
+            {
+                isActive = actProp.ValueKind != System.Text.Json.JsonValueKind.False;
+            }
+
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(email))
+                return BadRequest(new { success = false, message = "會員姓名與 Email 不可為空" });
+
+            try
+            {
+                var user = new User();
+                SetEntityPropIfExists(user, name, "FullName", "Name", "DisplayName", "Username", "Account");
+                SetEntityPropIfExists(user, email, "Email", "Mail");
+                SetEntityPropIfExists(user, phone, "Phone", "PhoneNumber", "Mobile");
+                SetEntityPropIfExists(user, "DEFAULT_HASH_123456", "PasswordHash", "Password");
+                SetEntityPropIfExists(user, DateTime.Now, "CreatedAt", "UpdatedAt", "RegisterDate");
+                SetEntityPropIfExists(user, isActive, "IsActive", "Active");
+                SetEntityPropIfExists(user, isActive ? "ACTIVE" : "INACTIVE", "Status");
+
+                _db.Users.Add(user);
+                await _db.SaveChangesAsync();
+                return Ok(new { success = true, userId = user.UserId, message = $"會員「{name}」新增成功！" });
+            }
+            catch (Exception ex)
+            {
+                var realError = ex.InnerException?.Message ?? ex.Message;
+                return StatusCode(500, new { success = false, message = $"新增會員失敗：{realError}" });
+            }
+        }
+
+        [HttpPut("members/{id}")]
+        public async Task<IActionResult> UpdateMember(long id, [FromBody] System.Text.Json.JsonElement rawBody)
+        {
+            var body = UnwrapJsonBody(rawBody);
+            var user = await _db.Users.FindAsync(id);
+            if (user == null) return NotFound(new { success = false, message = "找不到該會員資料" });
+
+            try
+            {
+                if (TryGetJsonStr(body, out var name, "name", "Name", "fullName", "FullName", "username", "Username") && !string.IsNullOrWhiteSpace(name))
+                    SetEntityPropIfExists(user, name, "FullName", "Name", "DisplayName", "Username", "Account");
+
+                if (TryGetJsonStr(body, out var email, "email", "Email") && !string.IsNullOrWhiteSpace(email))
+                    SetEntityPropIfExists(user, email, "Email", "Mail");
+
+                if (TryGetJsonStr(body, out var phone, "phone", "Phone", "phoneNumber", "PhoneNumber"))
+                    SetEntityPropIfExists(user, phone, "Phone", "PhoneNumber", "Mobile");
+
+                if (body.ValueKind == System.Text.Json.JsonValueKind.Object && body.TryGetProperty("isActive", out var actProp))
+                {
+                    bool isActive = actProp.ValueKind == System.Text.Json.JsonValueKind.True;
+                    SetEntityPropIfExists(user, isActive, "IsActive", "Active");
+                    SetEntityPropIfExists(user, isActive ? "ACTIVE" : "INACTIVE", "Status");
+                }
+
+                SetEntityPropIfExists(user, DateTime.Now, "UpdatedAt");
+                await _db.SaveChangesAsync();
+                return Ok(new { success = true, message = "會員資料已更新！" });
+            }
+            catch (Exception ex)
+            {
+                var realError = ex.InnerException?.Message ?? ex.Message;
+                return StatusCode(500, new { success = false, message = $"更新失敗：{realError}" });
+            }
+        }
+
+        [HttpDelete("members/{id}")]
+        public async Task<IActionResult> DeleteMember(long id)
+        {
+            var user = await _db.Users.FindAsync(id);
+            if (user == null) return NotFound(new { success = false, message = "找不到該會員" });
+
+            try
+            {
+                _db.Users.Remove(user);
+                await _db.SaveChangesAsync();
+                return Ok(new { success = true, message = "會員已從資料庫刪除" });
+            }
+            catch (Exception ex)
+            {
+                var realError = ex.InnerException?.Message ?? ex.Message;
+                return BadRequest(new { success = false, message = $"無法刪除（該會員可能已有訂單或貼文關聯，建議改用狀態切換為「停用」）：{realError}" });
+            }
+        }
+
+        // =========================================================================
         // 1. Tab 1：紙本規格單 AI 掃描辨識 - OpenRouter 免費多模態視覺辨識（含自動備援）
         // =========================================================================
         [HttpPost("ocr-scan")]
@@ -537,7 +784,6 @@ namespace prjMeteoStyle.Controllers
             if (validSupplierId == 0 || validWarehouseId == 0 || validEmployeeId == 0)
                 return BadRequest(new { success = false, message = "請先在「3. 基礎資料管理」建立至少一筆供應廠商、倉庫與員工資料" });
 
-            // 狀態統一正規化為資料庫 CK_PURCHASE_ORDERS_status 允許的 RECEIVED 或 PENDING
             string status = GetJsonStr(body, "status", "Status").Trim().ToUpperInvariant();
             if (status == "COMPLETED") status = "RECEIVED";
 
@@ -1147,7 +1393,7 @@ namespace prjMeteoStyle.Controllers
         }
 
         // =========================================================================
-        // 私有輔助方法：庫存累加、穿搭層次與角色標準化、JSON 彈性解析
+        // 私有輔助方法：庫存累加、穿搭層次與角色標準化、反射讀寫與 JSON 彈性解析
         // =========================================================================
         private async Task UpsertInventoryAsync(long warehouseId, long variantId, int addQty)
         {
@@ -1198,6 +1444,50 @@ namespace prjMeteoStyle.Controllers
                 "STAFF" or "一般專員" or "員工" or "門市人員" => "STAFF",
                 _ => "STAFF"
             };
+        }
+
+        private static object? GetEntityPropValue(object entity, params string[] propNames)
+        {
+            var type = entity.GetType();
+            foreach (var pName in propNames)
+            {
+                var prop = type.GetProperty(pName);
+                if (prop != null)
+                {
+                    var val = prop.GetValue(entity);
+                    if (val != null) return val;
+                }
+            }
+            return null;
+        }
+
+        private static string GetEntityPropStr(object entity, params string[] propNames)
+            => GetEntityPropValue(entity, propNames)?.ToString()?.Trim() ?? string.Empty;
+
+        private static void SetEntityPropIfExists(object entity, object? value, params string[] propNames)
+        {
+            if (value == null) return;
+            var type = entity.GetType();
+            foreach (var pName in propNames)
+            {
+                var prop = type.GetProperty(pName);
+                if (prop != null && prop.CanWrite)
+                {
+                    var targetType = Nullable.GetUnderlyingType(prop.PropertyType) ?? prop.PropertyType;
+                    if (targetType.IsInstanceOfType(value))
+                    {
+                        prop.SetValue(entity, value);
+                        return;
+                    }
+                    try
+                    {
+                        var converted = Convert.ChangeType(value, targetType);
+                        prop.SetValue(entity, converted);
+                        return;
+                    }
+                    catch { }
+                }
+            }
         }
 
         private static System.Text.Json.JsonElement UnwrapJsonBody(System.Text.Json.JsonElement root)
