@@ -594,20 +594,20 @@ namespace prjMeteoStyle.Controllers
             });
         }
 
+        // 支援圖片上傳到後端 wwwroot/images/outfits 新資料夾並建立官方穿搭貼文
         [HttpPost("community/posts")]
-        public async Task<IActionResult> CreateOfficialPost([FromBody] System.Text.Json.JsonElement rawBody)
+        public async Task<IActionResult> CreateOfficialPost(
+            [FromForm] string? title,
+            [FromForm] long themeId,
+            [FromForm] string? occasion,
+            [FromForm] string? description,
+            [FromForm] string? coverUrl,
+            IFormFile? imageFile)
         {
-            var body = UnwrapJsonBody(rawBody);
-            string title = GetJsonStr(body, "title", "Title");
-            string description = GetJsonStr(body, "description", "Description");
-            string occasion = GetJsonStr(body, "occasion", "Occasion");
-            string coverUrl = GetJsonStr(body, "coverUrl", "CoverUrl", "imageUrl", "ImageUrl");
-            long reqThemeId = GetJsonLong(body, 0, "themeId", "ThemeId");
-
             if (string.IsNullOrWhiteSpace(title))
                 return BadRequest(new { success = false, message = "穿搭標題不可為空" });
 
-            long validThemeId = reqThemeId;
+            long validThemeId = themeId;
             if (validThemeId <= 0)
             {
                 var firstTheme = GetStyleThemeEntities().FirstOrDefault();
@@ -616,15 +616,43 @@ namespace prjMeteoStyle.Controllers
             }
 
             if (validThemeId <= 0)
-                return BadRequest(new { success = false, message = "請先建立至少一個風格主題 (PRODUCT_STYLE_THEMES)" });
+                return BadRequest(new { success = false, message = "請先建立至少一個風格主題" });
 
             long validAdminId = 1;
             var firstAdmin = await _db.Admins.AsNoTracking().FirstOrDefaultAsync();
             if (firstAdmin != null)
                 validAdminId = Convert.ToInt64(GetEntityPropValue(firstAdmin, "AdminId") ?? 1);
 
+            using var tx = await _db.Database.BeginTransactionAsync();
             try
             {
+                string? savedImageUrl = string.IsNullOrWhiteSpace(coverUrl) ? null : coverUrl.Trim();
+                var uploadFile = imageFile ?? Request.Form.Files.FirstOrDefault();
+
+                if (uploadFile != null && uploadFile.Length > 0)
+                {
+                    string ext = Path.GetExtension(uploadFile.FileName).ToLowerInvariant();
+                    var allowedExts = new[] { ".jpg", ".jpeg", ".png", ".webp", ".gif" };
+                    if (!allowedExts.Contains(ext))
+                        return BadRequest(new { success = false, message = "僅支援 jpg、png、webp 或 gif 格式的圖片" });
+
+                    // 在後端 wwwroot/images/outfits 建立專屬資料夾並實體存檔
+                    string webRoot = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
+                    string uploadFolder = Path.Combine(webRoot, "images", "outfits");
+                    if (!Directory.Exists(uploadFolder))
+                        Directory.CreateDirectory(uploadFolder);
+
+                    string fileName = $"outfit_{DateTime.Now:yyyyMMddHHmmss}_{Guid.NewGuid():N}{ext}";
+                    string fullPath = Path.Combine(uploadFolder, fileName);
+
+                    using (var stream = new FileStream(fullPath, FileMode.Create))
+                    {
+                        await uploadFile.CopyToAsync(stream);
+                    }
+
+                    savedImageUrl = $"/images/outfits/{fileName}";
+                }
+
                 var post = new OutfitPost
                 {
                     SourceType = "ADMIN",
@@ -644,21 +672,29 @@ namespace prjMeteoStyle.Controllers
                 _db.OutfitPosts.Add(post);
                 await _db.SaveChangesAsync();
 
-                if (!string.IsNullOrWhiteSpace(coverUrl))
+                if (!string.IsNullOrWhiteSpace(savedImageUrl))
                 {
                     var img = new OutfitImage();
                     SetEntityPropIfExists(img, post.OutfitId, "OutfitId");
-                    SetEntityPropIfExists(img, coverUrl.Trim(), "ImageUrl", "Url", "FilePath");
+                    SetEntityPropIfExists(img, savedImageUrl, "ImageUrl", "Url", "FilePath");
                     SetEntityPropIfExists(img, 1, "SortOrder", "DisplayOrder");
                     SetEntityPropIfExists(img, true, "IsCover", "IsMain");
                     _db.OutfitImages.Add(img);
                     await _db.SaveChangesAsync();
                 }
 
-                return Ok(new { success = true, outfitId = post.OutfitId, message = $"官方穿搭「{post.Title}」已發布！" });
+                await tx.CommitAsync();
+                return Ok(new
+                {
+                    success = true,
+                    outfitId = post.OutfitId,
+                    imageUrl = savedImageUrl,
+                    message = $"官方穿搭「{post.Title}」已發布！" + (savedImageUrl != null ? "（封面圖片已儲存至 wwwroot/images/outfits）" : "")
+                });
             }
             catch (Exception ex)
             {
+                await tx.RollbackAsync();
                 var realError = ex.InnerException?.Message ?? ex.Message;
                 return StatusCode(500, new { success = false, message = $"新增官方穿搭失敗：{realError}" });
             }
