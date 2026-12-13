@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using prjMeteoStyle.Data;
+using prjMeteoStyle.Services.AdminOrders;
 using prjMeteoStyle.Services.Brands;
 using prjMeteoStyle.Services.Carts;
 using prjMeteoStyle.Services.Categories;
@@ -47,6 +48,7 @@ builder.Services.AddHostedService<OrderTimeoutService>(); // 每分鐘自動取�
 // 綠界金流（測試環境）：設定在 appsettings.json 的 "Ecpay" 區塊
 builder.Services.Configure<EcpayOptions>(builder.Configuration.GetSection("Ecpay"));
 builder.Services.AddScoped<IEcpayPaymentService, EcpayPaymentService>();
+builder.Services.AddScoped<IAdminOrderService, AdminOrderService>(); // 員工後台：訂單管理（出貨、已送達）
 
 // ================================
 // 註冊 Controller（含循環參考忽略）、HttpClient 與 OpenAPI
