@@ -20,6 +20,10 @@ using prjMeteoStyle.Data;
 using prjMeteoStyle.DTOs.Members;
 //使用 User 等資料庫模型
 using prjMeteoStyle.Models;
+//能使用 IMemoryCache 和 cache.Set(...)
+using Microsoft.Extensions.Caching.Memory;
+//能使用 EmailLoginCodeGenerator
+using prjMeteoStyle.Services.Members;
 
 //寄送電子郵件
 using System.Net;
@@ -39,6 +43,7 @@ namespace prjMeteoStyle.Controllers;
 public sealed class MembersController(MeteoStyleContext context) : ControllerBase
 {
     private const string DemoPasswordPlaceholder = "DEMO_ONLY_NOT_A_LOGIN_HASH";
+    private static readonly object EmailLoginSendLock = new();
 
     //白話：打造一張「私人、共用、而且護貝不能亂改」卡片，名字叫 MemberProjection，裡面有挑選要給前端的會員資料，
     //Func：輸入：User，輸出：MemberResponse，包一層 Expression 把裡面的步驟翻譯成「資料庫的語言（SQL）」
@@ -64,7 +69,11 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     [HttpPost("login")]   //POST /api/members/login
     //要求瀏覽器和中間的快取服務不要存下這次回應，因為回應含有會員資料。
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-    public async Task<ActionResult<MemberResponse>> Login(LoginMemberRequest request, CancellationToken cancellationToken)
+    public async Task<ActionResult<EmailLoginChallengeResponse>> Login(
+        LoginMemberRequest request,
+        [FromServices] IConfiguration configuration,
+        [FromServices] IMemoryCache cache,
+        CancellationToken cancellationToken)
     {
         var email = request.Email.Trim().ToLowerInvariant();
         var user = await context.Users
@@ -81,8 +90,61 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return InvalidLogin();
         }
 
-        await SignInMemberAsync(user, request.Remember);
-        return Ok(ToMemberResponse(user));
+        // 先登記寄信間隔，避免連按登入時寄出多封信。
+        string sendLimitKey = $"email-login-send:{user.UserId}";
+
+        lock (EmailLoginSendLock)
+        {
+            if (cache.TryGetValue(sendLimitKey, out _))
+            {
+                return StatusCode(429, new
+                {
+                    error = new
+                    {
+                        code = "EMAIL_LOGIN_SEND_LIMIT",
+                        message = "請等 60 秒後再試一次。"
+                    }
+                });
+            }
+
+            cache.Set(sendLimitKey, true, TimeSpan.FromSeconds(60));
+        }
+
+        string verificationId = EmailLoginCodeGenerator.CreateVerificationId();
+        string code = EmailLoginCodeGenerator.CreateCode();
+
+        try
+        {
+            await SendEmailLoginCodeAsync(
+                user.Email, code, configuration, cancellationToken);
+        }
+        catch (Exception ex) when (ex is SmtpException
+            or InvalidOperationException or FormatException)
+        {
+            return StatusCode(503, new
+            {
+                error = new
+                {
+                    code = "EMAIL_LOGIN_SEND_FAILED",
+                    message = "目前無法寄送登入驗證碼，請稍後再試。"
+                }
+            });
+        }
+
+        var pendingLogin = EmailLoginCodeGenerator.CreatePendingLogin(
+            user.UserId, request.Remember, verificationId, code);
+
+        string challengeKey = $"email-login:{verificationId}";
+        cache.Set(challengeKey, pendingLogin, pendingLogin.ExpiresAtUtc);
+
+        // 找出 @ 的位置，第一個字元的位置是 0，找不到 @ 時會得到 -1。
+        int atIndex = user.Email.IndexOf('@');
+        // @ 前至少有兩個字元時，保留首字元和從 @ 開始的部分，例如 amy@example.com → a***@example.com。
+        // 其餘情況只顯示 ***。
+        string maskedEmail = atIndex > 1 ? $"{user.Email[0]}***{user.Email[atIndex..]}" : "***"; 
+
+        return Ok(new EmailLoginChallengeResponse(
+            true, verificationId, maskedEmail));
     }
 
     // 用會員編號建立登入身分，並依「記住登入」選項發出 Cookie。
