@@ -1,6 +1,8 @@
 //建立 LINQ 表達式，例如會員資料的轉換規則
 using System.Linq.Expressions;
 using System.Security.Claims;
+//可以使用 CryptographicOperations.FixedTimeEquals() 比對兩份 CodeHash
+using System.Security.Cryptography;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
@@ -43,7 +45,10 @@ namespace prjMeteoStyle.Controllers;
 public sealed class MembersController(MeteoStyleContext context) : ControllerBase
 {
     private const string DemoPasswordPlaceholder = "DEMO_ONLY_NOT_A_LOGIN_HASH";
-    private static readonly object EmailLoginSendLock = new();
+    private static readonly object EmailLoginSendLock = new(); 
+
+    private static readonly object EmailLoginVerifyLock = new(); //同時送來的驗證請求依序檢查快取。即使會員連按兩次確認，同一組碼也只能成功使用一次。
+    private const int MaxEmailLoginCodeAttempts = 5;  //每次登入識別碼的錯誤次數上限設為五次。
 
     //白話：打造一張「私人、共用、而且護貝不能亂改」卡片，名字叫 MemberProjection，裡面有挑選要給前端的會員資料，
     //Func：輸入：User，輸出：MemberResponse，包一層 Expression 把裡面的步驟翻譯成「資料庫的語言（SQL）」
@@ -146,6 +151,71 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         return Ok(new EmailLoginChallengeResponse(
             true, verificationId, maskedEmail));
     }
+
+    //==========================================================================
+
+    [HttpPost("verify-login-code")]  //POST /api/members/verify-login-code
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)] //要求瀏覽器和中間的快取服務不要儲存這次 HTTP 回應，因為成功時會包含會員資料。
+    public async Task<ActionResult<MemberResponse>> VerifyLoginCode(VerifyEmailLoginRequest request, [FromServices] IMemoryCache cache, CancellationToken cancellationToken)
+    {
+        string challengeKey = $"email-login:{request.VerificationId}";
+        PendingEmailLogin? pendingLogin;
+
+        // 查找、計次和移除要在同一段 lock 內完成。
+        lock (EmailLoginVerifyLock)
+        {
+            if (!cache.TryGetValue(challengeKey, out pendingLogin) ||
+                pendingLogin is null ||
+                pendingLogin.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+            {
+                return InvalidEmailLoginCode();
+            }
+
+            byte[] submittedHash = EmailLoginCodeGenerator.ComputeCodeHash(
+                request.VerificationId, request.Code);
+
+            if (!CryptographicOperations.FixedTimeEquals(
+                submittedHash, pendingLogin.CodeHash))
+            {
+                pendingLogin.FailedAttempts++;
+
+                if (pendingLogin.FailedAttempts >= MaxEmailLoginCodeAttempts)
+                {
+                    cache.Remove(challengeKey);
+                }
+
+                return InvalidEmailLoginCode();
+            }
+
+            // 比對成功後立即移除，同一組驗證碼只能用一次。
+            cache.Remove(challengeKey);
+        }
+
+        var user = await context.Users.SingleOrDefaultAsync(
+            user => user.UserId == pendingLogin.UserId && user.Status == "ACTIVE",
+            cancellationToken);
+
+        if (user is null)
+        {
+            return InvalidEmailLoginCode();
+        }
+
+        await SignInMemberAsync(user, pendingLogin.Remember);
+        return Ok(ToMemberResponse(user));
+    }
+
+    private BadRequestObjectResult InvalidEmailLoginCode()
+    {
+        return BadRequest(new
+        {
+            error = new
+            {
+                code = "INVALID_EMAIL_LOGIN_CODE",
+                message = "驗證碼不正確或已失效，請確認後重試，或重新登入取得新碼。"
+            }
+        });
+    }
+    //==========================================================================
 
     // 用會員編號建立登入身分，並依「記住登入」選項發出 Cookie。
     private Task SignInMemberAsync(User user, bool remember)
