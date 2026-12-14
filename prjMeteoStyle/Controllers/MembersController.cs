@@ -215,8 +215,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     //==========================================================================
 
     [HttpPost("forgot-password")]  //POST /api/members/forgot-password
-    public async Task<IActionResult> ForgotPassword(
-        
+    public async Task<IActionResult> ForgotPassword(      
         ForgotPasswordRequest request,  // 會員輸入的電子郵件
         [FromServices] IConfiguration configuration,   // 讀取 appsettings.json 或 secrets.json 的設定值
         CancellationToken cancellationToken  // 取消請求的通知，避免在等待時程過久
@@ -265,6 +264,33 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
 
         return NoContent();
     }
+    //==========================================================================
+
+    // 使用現有的 Gmail 設定寄送登入驗證碼。
+    private static async Task SendEmailLoginCodeAsync(string recipientEmail, string code, IConfiguration configuration, CancellationToken cancellationToken)
+    {
+        string? senderEmail = configuration["Smtp:SenderEmail"];
+        string? appPassword = configuration["Smtp:AppPassword"];
+
+        if (string.IsNullOrWhiteSpace(senderEmail) ||
+            string.IsNullOrWhiteSpace(appPassword))
+        {
+            throw new InvalidOperationException("尚未設定 Gmail 寄件帳號或應用程式密碼。");
+        }
+
+        using var message = new MailMessage(
+            senderEmail,
+            recipientEmail,
+            "MeteoStyle 穿搭｜會員登入驗證碼",
+            $"您的登入驗證碼為：{code}\n\n此驗證碼有效時間為 5 分鐘，請勿轉傳。");
+
+        using var smtp = new SmtpClient("smtp.gmail.com", 587);
+        smtp.EnableSsl = true;
+        smtp.Credentials = new NetworkCredential(senderEmail, appPassword);
+
+        await smtp.SendMailAsync(message, cancellationToken);
+    }
+
     //==========================================================================
 
     [Authorize]
