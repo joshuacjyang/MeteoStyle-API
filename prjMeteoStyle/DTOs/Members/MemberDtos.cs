@@ -17,6 +17,24 @@ public sealed class LoginMemberRequest
     public bool Remember { get; init; }
 }
 
+// 密碼正確且驗證信寄出後，回傳給登入頁的資料。
+public sealed record EmailLoginChallengeResponse(
+    bool RequiresTwoFactor,
+    string VerificationId,
+    string MaskedEmail);
+
+// 接收登入頁送回的識別碼和會員輸入的驗證碼。
+public sealed class VerifyEmailLoginRequest
+{
+    [Required(ErrorMessage = "缺少登入驗證識別碼")]
+    [RegularExpression(@"[0-9a-fA-F]{64}", ErrorMessage = "登入驗證識別碼格式不正確")]
+    public string VerificationId { get; init; } = "";
+
+    [Required(ErrorMessage = "請填驗證碼")]
+    [RegularExpression(@"[0-9]{6}", ErrorMessage = "請輸入六位數驗證碼")]
+    public string Code { get; init; } = "";
+}
+
 // 接收 Vue 送過來的 Google 登入證明。
 public sealed class GoogleLoginRequest
 {
