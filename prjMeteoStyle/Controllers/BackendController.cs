@@ -88,7 +88,15 @@ namespace prjMeteoStyle.Controllers
 
             if (!string.IsNullOrWhiteSpace(poStatusFilter))
             {
-                poQuery = poQuery.Where(po => po.Status == poStatusFilter);
+                string filterUpper = poStatusFilter.Trim().ToUpperInvariant();
+                if (filterUpper == "COMPLETED" || filterUpper == "RECEIVED")
+                {
+                    poQuery = poQuery.Where(po => po.Status == "RECEIVED" || po.Status == "COMPLETED");
+                }
+                else
+                {
+                    poQuery = poQuery.Where(po => po.Status == filterUpper);
+                }
             }
 
             if (lowStockOnly)
@@ -172,6 +180,7 @@ namespace prjMeteoStyle.Controllers
                     po.OrderDate,
                     po.TotalAmount,
                     po.Status,
+                    isCompleted = po.Status == "RECEIVED" || po.Status == "COMPLETED",
                     supplier = new { po.Supplier.SupplierId, po.Supplier.SupplierName },
                     warehouse = new { po.Warehouse.WarehouseId, po.Warehouse.WarehouseName },
                     employee = new { po.Employee.EmployeeId, po.Employee.EmployeeName },
@@ -1213,22 +1222,19 @@ namespace prjMeteoStyle.Controllers
             if (validSupplierId == 0 || validWarehouseId == 0 || validEmployeeId == 0)
                 return BadRequest(new { success = false, message = "請先在「3. 基礎資料管理」建立至少一筆供應廠商、倉庫與員工資料" });
 
-            string status = GetJsonStr(body, "status", "Status").Trim().ToUpperInvariant();
-            if (status == "COMPLETED") status = "RECEIVED";
-
-            if (string.IsNullOrWhiteSpace(status))
+            // 預設一律建立為 PENDING（待進貨驗收），僅當明確勾選 directStockIn / immediateReceive 才立即入庫 (RECEIVED)
+            bool autoReceive = false;
+            foreach (var bKey in new[] { "directStockIn", "DirectStockIn", "immediateReceive", "ImmediateReceive" })
             {
-                bool autoReceive = false;
-                foreach (var bKey in new[] { "directStockIn", "DirectStockIn", "immediateReceive", "ImmediateReceive", "isCompleted", "IsCompleted", "autoComplete" })
+                if (body.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    body.TryGetProperty(bKey, out var bProp) &&
+                    bProp.ValueKind == System.Text.Json.JsonValueKind.True)
                 {
-                    if (body.TryGetProperty(bKey, out var bProp) && bProp.ValueKind == System.Text.Json.JsonValueKind.True)
-                    {
-                        autoReceive = true;
-                        break;
-                    }
+                    autoReceive = true;
+                    break;
                 }
-                status = autoReceive ? "RECEIVED" : "PENDING";
             }
+            string status = autoReceive ? "RECEIVED" : "PENDING";
 
             var parsedDetails = new List<PurchaseOrderDetail>();
             foreach (var itemEl in itemsArray.EnumerateArray())
@@ -1285,7 +1291,9 @@ namespace prjMeteoStyle.Controllers
 
                 await _db.SaveChangesAsync();
                 await tx.CommitAsync();
-                string stockMsg = status == "RECEIVED" ? "並已同步增加庫存件數！" : "（狀態：待驗收）";
+                string stockMsg = status == "RECEIVED"
+                    ? "並已同步增加庫存件數！"
+                    : "（狀態：待進貨驗收，請至分頁 4 按「驗收」入庫）";
                 return Ok(new { success = true, message = $"進貨單 PO-{po.PoId:D6} 建立成功！（總金額 NT$ {totalAmount:N0}）{stockMsg}" });
             }
             catch (Exception ex)
@@ -1325,7 +1333,7 @@ namespace prjMeteoStyle.Controllers
 
             if (po == null) return NotFound(new { success = false, message = "找不到該筆進貨單" });
             if (po.Status == "RECEIVED" || po.Status == "COMPLETED")
-                return BadRequest(new { success = false, message = "此進貨單已入庫" });
+                return BadRequest(new { success = false, message = "此進貨單已驗收入庫" });
 
             using var tx = await _db.Database.BeginTransactionAsync();
             try
@@ -1338,7 +1346,7 @@ namespace prjMeteoStyle.Controllers
 
                 await _db.SaveChangesAsync();
                 await tx.CommitAsync();
-                return Ok(new { success = true, message = $"進貨單 PO-{po.PoId:D6} 已完成驗收入庫！" });
+                return Ok(new { success = true, message = $"進貨單 PO-{po.PoId:D6} 已完成驗收入庫，庫存數量已同步增加！" });
             }
             catch (Exception ex)
             {
