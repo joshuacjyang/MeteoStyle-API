@@ -95,24 +95,13 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return InvalidLogin();
         }
 
-        // 先登記寄信間隔，避免連按登入時寄出多封信。
-        string sendLimitKey = $"email-login-send:{user.UserId}";
-
-        lock (EmailLoginSendLock)
+        // 檢查這位會員是否還在寄信冷卻時間內。
+        // 如果可以寄，就先登記這次的寄送資格，並回傳 null。
+        var sendLimitError = ReserveEmailLoginSend(cache, user.UserId);
+        // 如果收到錯誤回應，就直接回傳給前端，結束這次請求。
+        if (sendLimitError is not null)
         {
-            if (cache.TryGetValue(sendLimitKey, out _))
-            {
-                return StatusCode(429, new
-                {
-                    error = new
-                    {
-                        code = "EMAIL_LOGIN_SEND_LIMIT",
-                        message = "請等 60 秒後再試一次。"
-                    }
-                });
-            }
-
-            cache.Set(sendLimitKey, true, TimeSpan.FromSeconds(60));
+            return sendLimitError;
         }
 
         string verificationId = EmailLoginCodeGenerator.CreateVerificationId();
@@ -202,6 +191,113 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
 
         await SignInMemberAsync(user, pendingLogin.Remember);
         return Ok(ToMemberResponse(user));
+    }
+    //==========================================================================
+
+    [HttpPost("resend-login-code")]  //POST /api/members/resend-login-code
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> ResendLoginCode(ResendEmailLoginRequest request, [FromServices] IConfiguration configuration, [FromServices] IMemoryCache cache,CancellationToken cancellationToken)
+    {
+        string challengeKey = $"email-login:{request.VerificationId}";
+
+        if (!cache.TryGetValue(challengeKey, out PendingEmailLogin? pendingLogin) || pendingLogin is null || pendingLogin.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+        {
+            return InvalidEmailLoginCode();
+        }
+
+        var user = await context.Users.SingleOrDefaultAsync(
+            user => user.UserId == pendingLogin.UserId && user.Status == "ACTIVE",
+            cancellationToken);
+
+        if (user is null)
+        {
+            return InvalidEmailLoginCode();
+        }
+
+        var sendLimitError = ReserveEmailLoginSend(cache, user.UserId);
+        if (sendLimitError is not null)
+        {
+            return sendLimitError;
+        }
+
+        string newCode = EmailLoginCodeGenerator.CreateCode();
+        byte[] newHash = EmailLoginCodeGenerator.ComputeCodeHash(
+            request.VerificationId, newCode);
+
+        // 如果剛好抽到原本的六位數，就再抽一次。
+        while (CryptographicOperations.FixedTimeEquals(newHash, pendingLogin.CodeHash))
+        {
+            newCode = EmailLoginCodeGenerator.CreateCode();
+            newHash = EmailLoginCodeGenerator.ComputeCodeHash(
+                request.VerificationId, newCode);
+        }
+
+        try
+        {
+            await SendEmailLoginCodeAsync(
+                user.Email, newCode, configuration, cancellationToken);
+        }
+        catch (Exception ex) when (ex is SmtpException
+            or InvalidOperationException or FormatException)
+        {
+            return StatusCode(503, new
+            {
+                error = new
+                {
+                    code = "EMAIL_LOGIN_SEND_FAILED",
+                    message = "目前無法寄送登入驗證碼，請稍後再試。"
+                }
+            });
+        }
+
+        lock (EmailLoginVerifyLock)
+        {
+            // 寄信期間，原本的登入可能已驗證成功、到期或失效。
+            if (!cache.TryGetValue(challengeKey, out PendingEmailLogin? currentLogin) ||
+                currentLogin is null ||
+                !ReferenceEquals(currentLogin, pendingLogin) ||
+                currentLogin.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+            {
+                return InvalidEmailLoginCode();
+            }
+
+            var replacement = EmailLoginCodeGenerator.CreatePendingLogin(
+                user.UserId, currentLogin.Remember, request.VerificationId, newCode);
+
+            replacement.FailedAttempts = currentLogin.FailedAttempts;
+            cache.Set(challengeKey, replacement, replacement.ExpiresAtUtc);
+        }
+
+        return NoContent();
+    }
+
+
+    // 檢查這位會員是否可以申請寄送驗證碼。
+    // 可以寄時，先登記 60 秒的寄送間隔並回傳 null。
+    // 寄送間隔還沒結束時，回傳 HTTP 429，請會員稍後再試。
+    private ObjectResult? ReserveEmailLoginSend(IMemoryCache cache, long userId)
+    {
+        // 用會員編號組出快取鍵，例如會員 25 的鍵是 email-login-send:25
+        string sendLimitKey = $"email-login-send:{userId}";
+
+        // 讓請求輪流執行「查詢」和「登記」，避免兩個請求同時查到可以寄。
+        lock (EmailLoginSendLock)
+        {
+            if (cache.TryGetValue(sendLimitKey, out _))
+            {
+                return StatusCode(429, new
+                {
+                    error = new
+                    {
+                        code = "EMAIL_LOGIN_SEND_LIMIT",
+                        message = "請等 60 秒後再試一次。"
+                    }
+                });
+            }
+
+            cache.Set(sendLimitKey, true, TimeSpan.FromSeconds(60));
+            return null;
+        }
     }
 
     private BadRequestObjectResult InvalidEmailLoginCode()

@@ -35,6 +35,14 @@ public sealed class VerifyEmailLoginRequest
     public string Code { get; init; } = "";
 }
 
+// 接收登入頁送來的識別碼，找出需要重新寄信的登入。
+public sealed class ResendEmailLoginRequest
+{
+    [Required(ErrorMessage = "缺少登入驗證識別碼")]
+    [RegularExpression(@"[0-9a-fA-F]{64}", ErrorMessage = "登入驗證識別碼格式不正確")]
+    public string VerificationId { get; init; } = "";
+}
+
 // 接收 Vue 送過來的 Google 登入證明。
 public sealed class GoogleLoginRequest
 {
