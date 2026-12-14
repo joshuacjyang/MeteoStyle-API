@@ -58,6 +58,11 @@ builder.Services.AddHttpClient();
 builder.Services.AddOpenApi();
 
 //===============================
+// 註冊記憶體快取，之後用來暫存會員登入驗證資料。
+//===============================
+builder.Services.AddMemoryCache();
+
+//===============================
 // 設定會員與管理員的 Cookie 登入驗證
 //===============================
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
