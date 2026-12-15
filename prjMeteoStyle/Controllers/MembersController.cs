@@ -6,6 +6,8 @@ using System.Security.Cryptography;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using System.Text;
 //檢查手機號碼等文字格式
 using System.Text.RegularExpressions;
 //使用 Controller、Ok、NotFound 等功能
@@ -45,6 +47,8 @@ namespace prjMeteoStyle.Controllers;
 public sealed class MembersController(MeteoStyleContext context) : ControllerBase
 {
     private const string DemoPasswordPlaceholder = "DEMO_ONLY_NOT_A_LOGIN_HASH";
+    private const string PasswordHashPrefix = "ASP.NET Core Identity password hash (version 3):";
+    private static readonly PasswordHasher<User> PasswordHasher = new();
     private static readonly object EmailLoginSendLock = new(); 
 
     private static readonly object EmailLoginVerifyLock = new(); //同時送來的驗證請求依序檢查快取。即使會員連按兩次確認，同一組碼也只能成功使用一次。
@@ -477,7 +481,9 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             senderEmail,  //string from(寄件人)
             registeredMember.Email,  //string to(收件人)
             "MeteoStyle穿搭｜會員密碼通知",  //string? subject(信件標題)
-           $"您好，您的會員密碼為：{registeredMember.Password}"  //string? body(信件內容)
+           IsHashedPassword(registeredMember.Password)
+               ? "您好，請聯絡客服協助重設您的會員密碼。"
+               : $"您好，您的會員密碼為：{registeredMember.Password}"
          );
 
 
@@ -1012,11 +1018,14 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         var previousPassword = user.PasswordHash;
         // SQL 逐字區分大小寫，再比對位元組長度，避免尾端空白被當成相同。
         var previousPasswordBytes = previousPassword.Length * sizeof(char);
+        var nextPassword = IsHashedPassword(previousPassword)
+            ? PasswordHashPrefix + PasswordHasher.HashPassword(user, request.Next)
+            : request.Next;
         var updated = await activeMember
             .Where(member => EF.Functions.Collate(member.PasswordHash, "Latin1_General_BIN2") == previousPassword
                 && EF.Functions.DataLength(member.PasswordHash) == previousPasswordBytes)
             .ExecuteUpdateAsync(
-                updates => updates.SetProperty(member => member.PasswordHash, request.Next),
+                updates => updates.SetProperty(member => member.PasswordHash, nextPassword),
                 cancellationToken);
 
         // 查詢條件沒有命中時，這次沒有寫入密碼，請會員重新確認。
@@ -1295,8 +1304,24 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     //==========================================================================
 
     [HttpPut("{id:long}")]  //PUT/api/members/{id}
-    public async Task<ActionResult<MemberResponse>> Update(long id, AdminUpdateMemberRequest request, CancellationToken cancellationToken)
+    public async Task<ActionResult<MemberResponse>> Update(long id, AdminUpdateMemberRequest request,
+        [FromServices] IConfiguration configuration, CancellationToken cancellationToken)
     {
+        if (request.NewPassword is not null)
+        {
+            var resetKey = configuration["AdminMemberPassword:ResetKey"];
+            if (resetKey is null || !Regex.IsMatch(resetKey, @"\A[0-9a-fA-F]{64}\z"))
+            {
+                return StatusCode(503, new { error = new { message = "API 尚未設定後台重設金鑰" } });
+            }
+
+            if (request.ResetKey is null || !CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(resetKey), Encoding.UTF8.GetBytes(request.ResetKey)))
+            {
+                return StatusCode(403, new { error = new { message = "後台重設金鑰不正確" } });
+            }
+        }
+
         // 後台仍可以依指定編號編輯會員，沿用相同的欄位檢查和儲存流程。
         return await UpdateProfile(id, request, cancellationToken, onlyActiveMember: false);
     }
@@ -1351,6 +1376,11 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         // 如果收到的是管理員用的修改表單，就用 adminRequest 這個名字來讀它。
         if (request is AdminUpdateMemberRequest adminRequest)
         {
+            if (adminRequest.NewPassword is not null)
+            {
+                user.PasswordHash = PasswordHashPrefix + PasswordHasher.HashPassword(user, adminRequest.NewPassword);
+            }
+
             // 有傳 Email，才更新會員的 Email。收到 null 就保留原本的值。
             if (adminRequest.Email is not null)
             {
@@ -1399,6 +1429,12 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         return long.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out id);
     }
 
+    private static bool IsHashedPassword(string storedPassword)
+    {
+        // 舊密碼最多 128 碼。加上標記的雜湊更長，可以分辨兩種資料。
+        return storedPassword.Length > 128 && storedPassword.StartsWith(PasswordHashPrefix, StringComparison.Ordinal);
+    }
+
     private static bool PasswordMatches(User user, string password)
     {
         var storedPassword = user.PasswordHash;
@@ -1408,7 +1444,13 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return false;
         }
 
-        // 直接比對密碼，區分大小寫。
+        if (IsHashedPassword(storedPassword))
+        {
+            var hash = storedPassword[PasswordHashPrefix.Length..];
+            return PasswordHasher.VerifyHashedPassword(user, hash, password) != PasswordVerificationResult.Failed;
+        }
+
+        // 舊會員的密碼沿用原本的比對方式。
         return string.Equals(storedPassword, password, StringComparison.Ordinal);
     }
     //==========================================================================

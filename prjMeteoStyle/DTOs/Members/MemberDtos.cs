@@ -104,6 +104,13 @@ public class UpdateMemberRequest
 }
 public sealed class AdminUpdateMemberRequest : UpdateMemberRequest
 {
+    [StringLength(128, MinimumLength = 8, ErrorMessage = "密碼長度需為 8 到 128 碼")]
+    [RegularExpression(@"(?s)(?=.*[a-zA-Z])(?=.*[0-9]).+", ErrorMessage = "密碼要有英文與數字")]
+    public string? NewPassword { get; init; }
+
+    [StringLength(64, ErrorMessage = "後台重設金鑰格式不正確")]
+    public string? ResetKey { get; init; }
+
     [StringLength(254, MinimumLength = 1, ErrorMessage = "電子郵件長度需為 1 到 254 個字元")]
     [RegularExpression(@"[^\s@]+@[^\s@]+\.[^\s@]+", ErrorMessage = "電子郵件格式不對")]
     public string? Email { get; init; }
