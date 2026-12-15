@@ -1153,22 +1153,12 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return Unauthorized();
         }
 
-        string extension = Path.GetExtension(fileName);
-        string? contentType = extension switch
-        {
-            ".jpg" or ".jpeg" => "image/jpeg",
-            ".png" => "image/png",
-            _ => null
-        };
-
-        if (contentType is null ||
-            !Guid.TryParseExact(Path.GetFileNameWithoutExtension(fileName), "N", out var imageId))
+        if (MemberAvatarFile.GetContentType(fileName) is null)
         {
             return NotFound();
         }
 
-        string savedFileName = $"{imageId:N}{extension}";
-        string avatarUrl = $"/api/members/avatars/{savedFileName}";
+        string avatarUrl = $"{MemberAvatarFile.UrlPrefix}{fileName.ToLowerInvariant()}";
 
         bool isMyAvatar = await context.Users.AnyAsync(
             user => user.UserId == memberId &&
@@ -1181,17 +1171,8 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return NotFound();
         }
 
-        var environment = HttpContext.RequestServices
-            .GetRequiredService<IWebHostEnvironment>();
-        string avatarPath = Path.Combine(
-            environment.ContentRootPath, "wwwroot", "avatars", savedFileName);
-
-        if (!System.IO.File.Exists(avatarPath))
-        {
-            return NotFound();
-        }
-
-        return PhysicalFile(avatarPath, contentType);
+        var environment = HttpContext.RequestServices.GetRequiredService<IWebHostEnvironment>();
+        return MemberAvatarFile.Read(environment.ContentRootPath, fileName.ToLowerInvariant());
     }
     //==========================================================================
 

@@ -1,5 +1,6 @@
 
 using Microsoft.AspNetCore.Authentication.Cookies;
+using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using prjMeteoStyle.Data;
@@ -90,6 +91,22 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.Cookie.SameSite = SameSiteMode.Strict;
         options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
         options.ExpireTimeSpan = TimeSpan.FromHours(8);
+        options.Events.OnRedirectToLogin = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
+        };
+        options.Events.OnValidatePrincipal = async context =>
+        {
+            var adminIdClaim = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+            var database = context.HttpContext.RequestServices.GetRequiredService<MeteoStyleContext>();
+            if (!long.TryParse(adminIdClaim, out var adminId) ||
+                !await database.Admins.AnyAsync(
+                    admin => admin.AdminId == adminId && admin.IsActive, context.HttpContext.RequestAborted))
+            {
+                context.RejectPrincipal();
+            }
+        };
     });
 
 //===============================
