@@ -486,8 +486,10 @@ namespace prjMeteoStyle.Services.Orders
                                                       DeliveredAt = o.Shipment.DeliveredAt,
                                                       TrackingNo = o.Shipment.TrackingNo
                                                   },
+                                                  // 付款紀錄可能有好幾筆（綠界付失敗再付）：付成功的優先，其次才是最新的
                                                   Payment = o.Payments
-                                                    .OrderByDescending(p => p.CreatedAt)
+                                                    .OrderByDescending(p => p.Status == "PAID")
+                                                    .ThenByDescending(p => p.CreatedAt)
                                                     .Select(p => new PaymentDto
                                                     {
                                                         Status = p.Status,

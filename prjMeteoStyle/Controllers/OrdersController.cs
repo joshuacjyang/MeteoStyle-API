@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using prjMeteoStyle.Common;
 using prjMeteoStyle.DTOs.Orders;
 using prjMeteoStyle.Services.Orders;
+using prjMeteoStyle.Services.Payments;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 
@@ -15,9 +16,11 @@ namespace prjMeteoStyle.Controllers
     public class OrdersController : ControllerBase
     {
         private readonly IOrderService _orderService;
-        public OrdersController(IOrderService orderService)
+        private readonly IEcpayPaymentService _ecpayService;
+        public OrdersController(IOrderService orderService, IEcpayPaymentService ecpayService)
         {
             _orderService = orderService;
+            _ecpayService = ecpayService;
         }
         private bool TryGetMemberId(out long memberId)
         {
@@ -64,6 +67,20 @@ namespace prjMeteoStyle.Controllers
         {
             if (!TryGetMemberId(out long userId)) return Unauthorized();
             var result = await _orderService.PayOrderAsync(userId, orderId, dto);
+
+            if (result.Result == ServiceResult.NotFound) return Problem(detail: result.Message, statusCode: 404);
+            if (result.Result == ServiceResult.Conflict) return Problem(detail: result.Message, statusCode: 409);
+
+            return Ok(result.Data);
+        }
+
+        // POST /api/orders/{orderId}/ecpay：綠界信用卡付款（測試環境）
+        // 回傳一個表單（Action + Fields），前端把它 POST 到綠界付款頁；付款結果由綠界通知 EcpayController
+        [HttpPost("{orderId:long}/ecpay")]
+        public async Task<IActionResult> StartEcpay(long orderId)
+        {
+            if (!TryGetMemberId(out long userId)) return Unauthorized();
+            var result = await _ecpayService.CreateCheckoutAsync(userId, orderId);
 
             if (result.Result == ServiceResult.NotFound) return Problem(detail: result.Message, statusCode: 404);
             if (result.Result == ServiceResult.Conflict) return Problem(detail: result.Message, statusCode: 409);
