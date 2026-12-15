@@ -88,7 +88,15 @@ namespace prjMeteoStyle.Controllers
 
             if (!string.IsNullOrWhiteSpace(poStatusFilter))
             {
-                poQuery = poQuery.Where(po => po.Status == poStatusFilter);
+                string filterUpper = poStatusFilter.Trim().ToUpperInvariant();
+                if (filterUpper == "COMPLETED" || filterUpper == "RECEIVED")
+                {
+                    poQuery = poQuery.Where(po => po.Status == "RECEIVED" || po.Status == "COMPLETED");
+                }
+                else
+                {
+                    poQuery = poQuery.Where(po => po.Status == filterUpper);
+                }
             }
 
             if (lowStockOnly)
@@ -172,6 +180,7 @@ namespace prjMeteoStyle.Controllers
                     po.OrderDate,
                     po.TotalAmount,
                     po.Status,
+                    isCompleted = po.Status == "RECEIVED" || po.Status == "COMPLETED",
                     supplier = new { po.Supplier.SupplierId, po.Supplier.SupplierName },
                     warehouse = new { po.Warehouse.WarehouseId, po.Warehouse.WarehouseName },
                     employee = new { po.Employee.EmployeeId, po.Employee.EmployeeName },
@@ -229,6 +238,682 @@ namespace prjMeteoStyle.Controllers
                 purchaseOrders,
                 masters
             });
+        }
+
+        // =========================================================================
+        // 0-1. 後台總覽 Dashboard 統計資料與 Chart.js 銷售報表 (GET: /api/backend/overview)
+        // =========================================================================
+        [HttpGet("overview")]
+        public async Task<IActionResult> GetOverview([FromQuery] int days = 7)
+        {
+            if (days != 7 && days != 14 && days != 30) days = 7;
+
+            var memberCount = await _db.Users.CountAsync();
+            var productCount = await _db.Products.CountAsync();
+            var pendingOrderCount = await _db.Orders
+                .CountAsync(o => o.Status == "PENDING" || o.Status == "PROCESSING" || o.Status == "待處理" || o.Status == "處理中");
+
+            var totalRevenue = await _db.Orders
+                .Where(o => o.Status != "CANCELLED" && o.Status != "已取消")
+                .SumAsync(o => (decimal?)o.TotalAmount) ?? 0m;
+
+            var recentOrders = await _db.Orders
+                .AsNoTracking()
+                .OrderByDescending(o => o.OrderId)
+                .Take(5)
+                .Select(o => new
+                {
+                    o.OrderId,
+                    orderNo = $"ORD-{o.OrderId:D6}",
+                    orderDate = o.CreatedAt,
+                    memberName = $"會員 #{o.UserId}",
+                    totalAmount = o.TotalAmount,
+                    status = o.Status
+                })
+                .ToListAsync();
+
+            var topSales = await (
+                from oi in _db.OrderItems.AsNoTracking()
+                join v in _db.ProductVariants.AsNoTracking() on oi.VariantId equals v.VariantId
+                join p in _db.Products.AsNoTracking() on v.ProductId equals p.ProductId
+                group oi by new { p.ProductId, p.ProductName } into g
+                orderby g.Sum(x => x.Quantity) descending
+                select new
+                {
+                    productId = g.Key.ProductId,
+                    productName = g.Key.ProductName,
+                    soldQty = g.Sum(x => x.Quantity)
+                })
+                .Take(3)
+                .ToListAsync();
+
+            if (topSales.Count == 0)
+            {
+                topSales = await _db.Products
+                    .AsNoTracking()
+                    .OrderByDescending(p => p.ProductId)
+                    .Take(3)
+                    .Select(p => new
+                    {
+                        productId = p.ProductId,
+                        productName = p.ProductName,
+                        soldQty = 0
+                    })
+                    .ToListAsync();
+            }
+
+            var topPosts = await _db.OutfitPosts
+                .AsNoTracking()
+                .Where(p => p.DeletedAt == null)
+                .OrderByDescending(p => p.LikeCount)
+                .ThenByDescending(p => p.OutfitId)
+                .Take(3)
+                .Select(p => new
+                {
+                    postId = p.OutfitId,
+                    title = string.IsNullOrWhiteSpace(p.Title) ? $"穿搭貼文 #{p.OutfitId}" : p.Title,
+                    likeCount = p.LikeCount,
+                    commentCount = 0
+                })
+                .ToListAsync();
+
+            var startDate = DateTime.Today.AddDays(-(days - 1));
+            var validOrders = await _db.Orders
+                .AsNoTracking()
+                .Where(o => o.CreatedAt >= startDate && o.Status != "CANCELLED" && o.Status != "已取消")
+                .Select(o => new { o.CreatedAt, o.TotalAmount })
+                .ToListAsync();
+
+            var ordersByDate = validOrders
+                .GroupBy(o => o.CreatedAt.Date)
+                .ToDictionary(
+                    g => g.Key,
+                    g => new
+                    {
+                        amount = g.Sum(x => x.TotalAmount),
+                        count = g.Count()
+                    });
+
+            var dailySalesTrend = Enumerable.Range(0, days)
+                .Select(offset =>
+                {
+                    var d = startDate.AddDays(offset);
+                    ordersByDate.TryGetValue(d, out var stat);
+                    return new
+                    {
+                        date = d.ToString("MM/dd"),
+                        salesAmount = stat?.amount ?? 0m,
+                        orderCount = stat?.count ?? 0
+                    };
+                })
+                .ToList();
+
+            var categorySales = await (
+                from oi in _db.OrderItems.AsNoTracking()
+                join v in _db.ProductVariants.AsNoTracking() on oi.VariantId equals v.VariantId
+                join p in _db.Products.AsNoTracking() on v.ProductId equals p.ProductId
+                join c in _db.Categories.AsNoTracking() on p.CategoryId equals c.CategoryId
+                group oi by c.CategoryName into g
+                orderby g.Sum(x => x.Quantity * x.UnitPrice) descending
+                select new
+                {
+                    categoryName = g.Key,
+                    amount = g.Sum(x => x.Quantity * x.UnitPrice),
+                    qty = g.Sum(x => x.Quantity)
+                })
+                .ToListAsync();
+
+            if (categorySales.Count == 0)
+            {
+                categorySales = await (
+                    from p in _db.Products.AsNoTracking()
+                    join c in _db.Categories.AsNoTracking() on p.CategoryId equals c.CategoryId
+                    group p by c.CategoryName into g
+                    orderby g.Count() descending
+                    select new
+                    {
+                        categoryName = g.Key,
+                        amount = g.Sum(x => x.BasePrice),
+                        qty = g.Count()
+                    })
+                    .ToListAsync();
+            }
+
+            return Ok(new
+            {
+                success = true,
+                stats = new
+                {
+                    memberCount,
+                    productCount,
+                    pendingOrderCount,
+                    totalRevenue
+                },
+                recentOrders,
+                topProducts = topSales,
+                topPosts,
+                dailySalesTrend,
+                categorySales
+            });
+        }
+
+        // =========================================================================
+        // 0-2. 會員管理 CRUD (USERS 資料表串接)
+        // =========================================================================
+        [HttpGet("members")]
+        public async Task<IActionResult> GetMembers()
+        {
+            var rawUsers = await _db.Users
+                .AsNoTracking()
+                .OrderBy(u => u.UserId)
+                .ToListAsync();
+
+            var list = rawUsers.Select(u =>
+            {
+                var name = GetEntityPropStr(u, "FullName", "Name", "DisplayName", "Username", "Account");
+                if (string.IsNullOrWhiteSpace(name)) name = $"會員 #{u.UserId}";
+
+                var email = GetEntityPropStr(u, "Email", "Mail");
+                var phone = GetEntityPropStr(u, "Phone", "PhoneNumber", "Mobile");
+                var createdAt = GetEntityPropValue(u, "CreatedAt", "RegisterDate", "CreatedDate") ?? DateTime.Now;
+
+                bool isActive = true;
+                var activeVal = GetEntityPropValue(u, "IsActive", "Active");
+                if (activeVal is bool b)
+                {
+                    isActive = b;
+                }
+                else
+                {
+                    var statusStr = GetEntityPropStr(u, "Status").ToUpperInvariant();
+                    if (statusStr == "INACTIVE" || statusStr == "DISABLED" || statusStr == "SUSPENDED" || statusStr == "0" || statusStr == "停用")
+                        isActive = false;
+                }
+
+                return new
+                {
+                    userId = u.UserId,
+                    memberCode = $"U{u.UserId:D10}",
+                    name,
+                    email,
+                    phone,
+                    createdAt,
+                    isActive,
+                    statusLabel = isActive ? "啟用" : "停用"
+                };
+            }).ToList();
+
+            return Ok(new { success = true, members = list });
+        }
+
+        [HttpPost("members")]
+        public async Task<IActionResult> CreateMember([FromBody] System.Text.Json.JsonElement rawBody)
+        {
+            var body = UnwrapJsonBody(rawBody);
+            string name = GetJsonStr(body, "name", "Name", "fullName", "FullName", "username", "Username");
+            string email = GetJsonStr(body, "email", "Email");
+            string phone = GetJsonStr(body, "phone", "Phone", "phoneNumber", "PhoneNumber");
+            bool isActive = true;
+            if (body.ValueKind == System.Text.Json.JsonValueKind.Object && body.TryGetProperty("isActive", out var actProp))
+            {
+                isActive = actProp.ValueKind != System.Text.Json.JsonValueKind.False;
+            }
+
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(email))
+                return BadRequest(new { success = false, message = "會員姓名與 Email 不可為空" });
+
+            try
+            {
+                var user = new User();
+                SetEntityPropIfExists(user, name, "FullName", "Name", "DisplayName", "Username", "Account");
+                SetEntityPropIfExists(user, email, "Email", "Mail");
+                SetEntityPropIfExists(user, phone, "Phone", "PhoneNumber", "Mobile");
+                SetEntityPropIfExists(user, "DEFAULT_HASH_123456", "PasswordHash", "Password");
+                SetEntityPropIfExists(user, DateTime.Now, "CreatedAt", "UpdatedAt", "RegisterDate");
+                SetEntityPropIfExists(user, isActive, "IsActive", "Active");
+                SetEntityPropIfExists(user, isActive ? "ACTIVE" : "INACTIVE", "Status");
+
+                _db.Users.Add(user);
+                await _db.SaveChangesAsync();
+                return Ok(new { success = true, userId = user.UserId, message = $"會員「{name}」新增成功！" });
+            }
+            catch (Exception ex)
+            {
+                var realError = ex.InnerException?.Message ?? ex.Message;
+                return StatusCode(500, new { success = false, message = $"新增會員失敗：{realError}" });
+            }
+        }
+
+        [HttpPut("members/{id}")]
+        public async Task<IActionResult> UpdateMember(long id, [FromBody] System.Text.Json.JsonElement rawBody)
+        {
+            var body = UnwrapJsonBody(rawBody);
+            var user = await _db.Users.FindAsync(id);
+            if (user == null) return NotFound(new { success = false, message = "找不到該會員資料" });
+
+            try
+            {
+                if (TryGetJsonStr(body, out var name, "name", "Name", "fullName", "FullName", "username", "Username") && !string.IsNullOrWhiteSpace(name))
+                    SetEntityPropIfExists(user, name, "FullName", "Name", "DisplayName", "Username", "Account");
+
+                if (TryGetJsonStr(body, out var email, "email", "Email") && !string.IsNullOrWhiteSpace(email))
+                    SetEntityPropIfExists(user, email, "Email", "Mail");
+
+                if (TryGetJsonStr(body, out var phone, "phone", "Phone", "phoneNumber", "PhoneNumber"))
+                    SetEntityPropIfExists(user, phone, "Phone", "PhoneNumber", "Mobile");
+
+                if (body.ValueKind == System.Text.Json.JsonValueKind.Object && body.TryGetProperty("isActive", out var actProp))
+                {
+                    bool isActive = actProp.ValueKind == System.Text.Json.JsonValueKind.True;
+                    SetEntityPropIfExists(user, isActive, "IsActive", "Active");
+                    SetEntityPropIfExists(user, isActive ? "ACTIVE" : "INACTIVE", "Status");
+                }
+
+                SetEntityPropIfExists(user, DateTime.Now, "UpdatedAt");
+                await _db.SaveChangesAsync();
+                return Ok(new { success = true, message = "會員資料已更新！" });
+            }
+            catch (Exception ex)
+            {
+                var realError = ex.InnerException?.Message ?? ex.Message;
+                return StatusCode(500, new { success = false, message = $"更新失敗：{realError}" });
+            }
+        }
+
+        [HttpDelete("members/{id}")]
+        public async Task<IActionResult> DeleteMember(long id)
+        {
+            var user = await _db.Users.FindAsync(id);
+            if (user == null) return NotFound(new { success = false, message = "找不到該會員" });
+
+            try
+            {
+                _db.Users.Remove(user);
+                await _db.SaveChangesAsync();
+                return Ok(new { success = true, message = "會員已從資料庫刪除" });
+            }
+            catch (Exception ex)
+            {
+                var realError = ex.InnerException?.Message ?? ex.Message;
+                return BadRequest(new { success = false, message = $"無法刪除（該會員可能已有訂單或貼文關聯，建議改用狀態切換為「停用」）：{realError}" });
+            }
+        }
+
+        // =========================================================================
+        // 0-3. 社群管理 CRUD (OUTFIT_POSTS / OUTFIT_IMAGES / OUTFIT_REPORTS / STYLE_THEMES)
+        // =========================================================================
+        [HttpGet("community")]
+        public async Task<IActionResult> GetCommunityData()
+        {
+            var rawPosts = await _db.OutfitPosts
+                .AsNoTracking()
+                .OrderByDescending(p => p.OutfitId)
+                .ToListAsync();
+
+            var rawImages = await _db.OutfitImages
+                .AsNoTracking()
+                .ToListAsync();
+
+            var rawThemes = GetStyleThemeEntities();
+
+            var rawUsers = await _db.Users
+                .AsNoTracking()
+                .ToListAsync();
+
+            var rawReports = await _db.OutfitReports
+                .AsNoTracking()
+                .ToListAsync();
+
+            var userMap = rawUsers.ToDictionary(
+                u => u.UserId,
+                u =>
+                {
+                    var n = GetEntityPropStr(u, "FullName", "Name", "DisplayName", "Username", "Account");
+                    return string.IsNullOrWhiteSpace(n) ? $"會員 #{u.UserId}" : n;
+                });
+
+            var themeMap = rawThemes.ToDictionary(
+                t => Convert.ToInt64(GetEntityPropValue(t, "ThemeId", "StyleThemeId", "Id") ?? 0),
+                t => GetEntityPropStr(t, "ThemeName", "Name", "Title"));
+
+            var imageMap = rawImages
+                .GroupBy(img => Convert.ToInt64(GetEntityPropValue(img, "OutfitId") ?? 0))
+                .ToDictionary(
+                    g => g.Key,
+                    g => GetEntityPropStr(g.First(), "ImageUrl", "Url", "FilePath"));
+
+            var posts = rawPosts.Select(p =>
+            {
+                string srcUpper = (p.SourceType ?? "MEMBER").ToUpperInvariant();
+                bool isOfficial = srcUpper == "OFFICIAL" || srcUpper == "ADMIN" || p.AuthorUserId == null || p.AuthorUserId == 0;
+
+                string authorName = isOfficial
+                    ? $"官方管理員 #{p.AuthorAdminId ?? 1}"
+                    : (p.AuthorUserId.HasValue && userMap.TryGetValue(p.AuthorUserId.Value, out var uName)
+                        ? uName
+                        : $"會員 #{p.AuthorUserId ?? 0}");
+
+                string themeName = themeMap.TryGetValue(p.ThemeId, out var tName) && !string.IsNullOrWhiteSpace(tName)
+                    ? tName
+                    : $"風格 #{p.ThemeId}";
+
+                imageMap.TryGetValue(p.OutfitId, out var coverUrl);
+
+                return new
+                {
+                    outfitId = p.OutfitId,
+                    postCode = $"POST-{p.OutfitId:D5}",
+                    sourceType = isOfficial ? "OFFICIAL" : "USER",
+                    authorName,
+                    title = p.Title ?? string.Empty,
+                    description = p.Description ?? string.Empty,
+                    themeId = p.ThemeId,
+                    themeName,
+                    occasion = p.Occasion ?? string.Empty,
+                    showBodyInfo = p.ShowBodyInfo,
+                    posterHeightCm = p.PosterHeightCm,
+                    posterWeightKg = p.PosterWeightKg,
+                    status = (p.Status ?? "PENDING").ToUpperInvariant(),
+                    rejectReason = p.RejectReason ?? string.Empty,
+                    likeCount = p.LikeCount,
+                    createdAt = p.CreatedAt,
+                    submittedAt = p.SubmittedAt,
+                    publishedAt = p.PublishedAt,
+                    deletedAt = p.DeletedAt,
+                    isDeleted = p.DeletedAt != null,
+                    coverUrl = coverUrl ?? string.Empty
+                };
+            }).ToList();
+
+            var postTitleMap = posts.ToDictionary(x => x.outfitId, x => x.title);
+
+            var reports = rawReports.Select((r, idx) =>
+            {
+                long reportId = Convert.ToInt64(GetEntityPropValue(r, "ReportId") ?? (idx + 1));
+                long outfitId = Convert.ToInt64(GetEntityPropValue(r, "OutfitId") ?? 0);
+                long reporterId = Convert.ToInt64(GetEntityPropValue(r, "ReporterUserId", "UserId") ?? 0);
+                string reason = GetEntityPropStr(r, "Reason", "ReportReason", "Description");
+                string rStatus = GetEntityPropStr(r, "Status").ToUpperInvariant();
+                if (string.IsNullOrWhiteSpace(rStatus)) rStatus = "PENDING";
+                var created = GetEntityPropValue(r, "CreatedAt") ?? DateTime.Now;
+
+                return new
+                {
+                    reportId,
+                    outfitId,
+                    postCode = outfitId > 0 ? $"POST-{outfitId:D5}" : "-",
+                    postTitle = postTitleMap.TryGetValue(outfitId, out var pt) ? pt : $"貼文 #{outfitId}",
+                    reporterName = userMap.TryGetValue(reporterId, out var rn) ? rn : $"會員 #{reporterId}",
+                    reason = string.IsNullOrWhiteSpace(reason) ? "不當內容檢舉" : reason,
+                    status = rStatus,
+                    createdAt = created
+                };
+            }).OrderByDescending(x => x.reportId).ToList();
+
+            var themes = rawThemes.Select(t =>
+            {
+                long tid = Convert.ToInt64(GetEntityPropValue(t, "ThemeId", "StyleThemeId", "Id") ?? 0);
+                string tname = GetEntityPropStr(t, "ThemeName", "Name", "Title");
+                string tdesc = GetEntityPropStr(t, "Description");
+                bool active = GetEntityPropValue(t, "IsActive") is bool b ? b : true;
+                int postCount = posts.Count(p => p.themeId == tid && !p.isDeleted);
+
+                return new
+                {
+                    themeId = tid,
+                    themeName = tname,
+                    description = tdesc,
+                    isActive = active,
+                    postCount
+                };
+            }).ToList();
+
+            return Ok(new
+            {
+                success = true,
+                posts,
+                reports,
+                themes
+            });
+        }
+
+        [HttpPost("community/posts")]
+        public async Task<IActionResult> CreateOfficialPost(
+            [FromForm] string? title,
+            [FromForm] long themeId,
+            [FromForm] string? occasion,
+            [FromForm] string? description,
+            [FromForm] string? coverUrl,
+            IFormFile? imageFile)
+        {
+            if (string.IsNullOrWhiteSpace(title))
+                return BadRequest(new { success = false, message = "穿搭標題不可為空" });
+
+            long validThemeId = themeId;
+            if (validThemeId <= 0)
+            {
+                var firstTheme = GetStyleThemeEntities().FirstOrDefault();
+                if (firstTheme != null)
+                    validThemeId = Convert.ToInt64(GetEntityPropValue(firstTheme, "ThemeId", "StyleThemeId", "Id") ?? 1);
+            }
+
+            if (validThemeId <= 0)
+                return BadRequest(new { success = false, message = "請先建立至少一個風格主題" });
+
+            long validAdminId = 1;
+            var firstAdmin = await _db.Admins.AsNoTracking().FirstOrDefaultAsync();
+            if (firstAdmin != null)
+                validAdminId = Convert.ToInt64(GetEntityPropValue(firstAdmin, "AdminId") ?? 1);
+
+            using var tx = await _db.Database.BeginTransactionAsync();
+            try
+            {
+                string? savedImageUrl = string.IsNullOrWhiteSpace(coverUrl) ? null : coverUrl.Trim();
+                var uploadFile = imageFile ?? Request.Form.Files.FirstOrDefault();
+
+                if (uploadFile != null && uploadFile.Length > 0)
+                {
+                    string ext = Path.GetExtension(uploadFile.FileName).ToLowerInvariant();
+                    var allowedExts = new[] { ".jpg", ".jpeg", ".png", ".webp", ".gif" };
+                    if (!allowedExts.Contains(ext))
+                        return BadRequest(new { success = false, message = "僅支援 jpg、png、webp 或 gif 格式的圖片" });
+
+                    string webRoot = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
+                    string uploadFolder = Path.Combine(webRoot, "images", "outfits");
+                    if (!Directory.Exists(uploadFolder))
+                        Directory.CreateDirectory(uploadFolder);
+
+                    string fileName = $"outfit_{DateTime.Now:yyyyMMddHHmmss}_{Guid.NewGuid():N}{ext}";
+                    string fullPath = Path.Combine(uploadFolder, fileName);
+
+                    using (var stream = new FileStream(fullPath, FileMode.Create))
+                    {
+                        await uploadFile.CopyToAsync(stream);
+                    }
+
+                    savedImageUrl = $"/images/outfits/{fileName}";
+                }
+
+                string dbOfficialSourceType = await _db.OutfitPosts
+                    .AsNoTracking()
+                    .Where(p => p.AuthorAdminId != null || p.AuthorUserId == null || p.AuthorUserId == 0)
+                    .Select(p => p.SourceType)
+                    .FirstOrDefaultAsync() ?? "OFFICIAL";
+
+                var existingOccasions = await _db.OutfitPosts
+                    .AsNoTracking()
+                    .Where(p => p.Occasion != null && p.Occasion != "")
+                    .Select(p => p.Occasion!)
+                    .Distinct()
+                    .ToListAsync();
+
+                string mappedOccasion = (occasion ?? "").Trim() switch
+                {
+                    "日常" => "CASUAL",
+                    "通勤" => "COMMUTE",
+                    "戶外" => "OUTDOOR",
+                    "約會" => "DATE",
+                    _ => (occasion ?? "").Trim().ToUpperInvariant()
+                };
+
+                string? finalOccasion = null;
+                if (existingOccasions.Count > 0)
+                {
+                    finalOccasion = existingOccasions.FirstOrDefault(x => x.Equals(mappedOccasion, StringComparison.OrdinalIgnoreCase))
+                                 ?? existingOccasions.FirstOrDefault();
+                }
+
+                var post = new OutfitPost
+                {
+                    SourceType = dbOfficialSourceType,
+                    AuthorAdminId = validAdminId,
+                    Title = title.Trim(),
+                    Description = string.IsNullOrWhiteSpace(description) ? "官方精選氣候穿搭示範" : description.Trim(),
+                    ThemeId = validThemeId,
+                    Occasion = finalOccasion,
+                    ShowBodyInfo = false,
+                    Status = "PUBLISHED",
+                    LikeCount = 0,
+                    CreatedAt = DateTime.Now,
+                    SubmittedAt = DateTime.Now,
+                    PublishedAt = DateTime.Now
+                };
+
+                _db.OutfitPosts.Add(post);
+                await _db.SaveChangesAsync();
+
+                if (!string.IsNullOrWhiteSpace(savedImageUrl))
+                {
+                    var img = new OutfitImage();
+                    SetEntityPropIfExists(img, post.OutfitId, "OutfitId");
+                    SetEntityPropIfExists(img, savedImageUrl, "ImageUrl", "Url", "FilePath");
+                    SetEntityPropIfExists(img, 1, "SortOrder", "DisplayOrder");
+                    SetEntityPropIfExists(img, true, "IsCover", "IsMain");
+                    _db.OutfitImages.Add(img);
+                    await _db.SaveChangesAsync();
+                }
+
+                await tx.CommitAsync();
+                return Ok(new
+                {
+                    success = true,
+                    outfitId = post.OutfitId,
+                    imageUrl = savedImageUrl,
+                    message = $"官方穿搭「{post.Title}」已發布！" + (savedImageUrl != null ? "（封面圖片已儲存至 wwwroot/images/outfits）" : "")
+                });
+            }
+            catch (Exception ex)
+            {
+                await tx.RollbackAsync();
+                var realError = ex.InnerException?.Message ?? ex.Message;
+                return StatusCode(500, new { success = false, message = $"新增官方穿搭失敗：{realError}" });
+            }
+        }
+
+        [HttpPut("community/posts/{id}/status")]
+        public async Task<IActionResult> UpdateCommunityPostStatus(long id, [FromBody] System.Text.Json.JsonElement rawBody)
+        {
+            var body = UnwrapJsonBody(rawBody);
+            var post = await _db.OutfitPosts.FindAsync(id);
+            if (post == null) return NotFound(new { success = false, message = "找不到該篇穿搭貼文" });
+
+            string newStatus = GetJsonStr(body, "status", "Status").Trim().ToUpperInvariant();
+            string rejectReason = GetJsonStr(body, "rejectReason", "RejectReason");
+
+            long adminId = 1;
+            var firstAdmin = await _db.Admins.AsNoTracking().FirstOrDefaultAsync();
+            if (firstAdmin != null)
+                adminId = Convert.ToInt64(GetEntityPropValue(firstAdmin, "AdminId") ?? 1);
+
+            if (newStatus == "APPROVED" || newStatus == "PUBLISHED")
+            {
+                post.Status = "PUBLISHED";
+                post.PublishedAt = DateTime.Now;
+                post.ReviewedByAdminId = adminId;
+                post.ReviewedAt = DateTime.Now;
+                post.RejectReason = null;
+            }
+            else if (newStatus == "REJECTED")
+            {
+                post.Status = "REJECTED";
+                post.ReviewedByAdminId = adminId;
+                post.ReviewedAt = DateTime.Now;
+                post.RejectReason = string.IsNullOrWhiteSpace(rejectReason) ? "未符合社群穿搭規範" : rejectReason;
+            }
+            else if (newStatus == "RESTORE")
+            {
+                post.DeletedAt = null;
+                post.DeletedByAdminId = null;
+            }
+            else if (!string.IsNullOrWhiteSpace(newStatus))
+            {
+                post.Status = newStatus;
+            }
+
+            await _db.SaveChangesAsync();
+            return Ok(new { success = true, message = $"貼文 #{post.OutfitId} 狀態已更新！" });
+        }
+
+        [HttpDelete("community/posts/{id}")]
+        public async Task<IActionResult> DeleteCommunityPost(long id)
+        {
+            var post = await _db.OutfitPosts.FindAsync(id);
+            if (post == null) return NotFound(new { success = false, message = "找不到該篇穿搭貼文" });
+
+            long adminId = 1;
+            var firstAdmin = await _db.Admins.AsNoTracking().FirstOrDefaultAsync();
+            if (firstAdmin != null)
+                adminId = Convert.ToInt64(GetEntityPropValue(firstAdmin, "AdminId") ?? 1);
+
+            post.DeletedAt = DateTime.Now;
+            post.DeletedByAdminId = adminId;
+            await _db.SaveChangesAsync();
+            return Ok(new { success = true, message = $"貼文 #{post.OutfitId} 已移至已刪除" });
+        }
+
+        [HttpPut("community/reports/{id}")]
+        public async Task<IActionResult> ResolveCommunityReport(long id, [FromBody] System.Text.Json.JsonElement rawBody)
+        {
+            var body = UnwrapJsonBody(rawBody);
+            var report = await _db.OutfitReports.FindAsync(id);
+            if (report == null) return NotFound(new { success = false, message = "找不到該筆檢舉紀錄" });
+
+            string status = GetJsonStr(body, "status", "Status").ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(status)) status = "RESOLVED";
+
+            SetEntityPropIfExists(report, status, "Status");
+            SetEntityPropIfExists(report, DateTime.Now, "ReviewedAt", "ResolvedAt", "UpdatedAt");
+            await _db.SaveChangesAsync();
+            return Ok(new { success = true, message = "檢舉案件已處理完成" });
+        }
+
+        [HttpPost("community/themes")]
+        public async Task<IActionResult> CreateStyleTheme([FromBody] System.Text.Json.JsonElement rawBody)
+        {
+            var body = UnwrapJsonBody(rawBody);
+            string themeName = GetJsonStr(body, "themeName", "ThemeName", "name", "Name");
+            string desc = GetJsonStr(body, "description", "Description");
+
+            if (string.IsNullOrWhiteSpace(themeName))
+                return BadRequest(new { success = false, message = "風格主題名稱不可為空" });
+
+            var themeEntityType = _db.Model.GetEntityTypes()
+                .FirstOrDefault(et => et.ClrType.Name.Contains("Theme", StringComparison.OrdinalIgnoreCase));
+
+            if (themeEntityType == null)
+                return BadRequest(new { success = false, message = "找不到風格主題資料表實體" });
+
+            var themeInstance = Activator.CreateInstance(themeEntityType.ClrType);
+            if (themeInstance == null)
+                return StatusCode(500, new { success = false, message = "無法建立風格主題實體" });
+
+            SetEntityPropIfExists(themeInstance, themeName.Trim(), "ThemeName", "Name", "Title");
+            SetEntityPropIfExists(themeInstance, desc.Trim(), "Description");
+            SetEntityPropIfExists(themeInstance, true, "IsActive");
+
+            _db.Add(themeInstance);
+            await _db.SaveChangesAsync();
+            return Ok(new { success = true, message = $"風格主題「{themeName}」已新增！" });
         }
 
         // =========================================================================
@@ -537,23 +1222,19 @@ namespace prjMeteoStyle.Controllers
             if (validSupplierId == 0 || validWarehouseId == 0 || validEmployeeId == 0)
                 return BadRequest(new { success = false, message = "請先在「3. 基礎資料管理」建立至少一筆供應廠商、倉庫與員工資料" });
 
-            // 狀態統一正規化為資料庫 CK_PURCHASE_ORDERS_status 允許的 RECEIVED 或 PENDING
-            string status = GetJsonStr(body, "status", "Status").Trim().ToUpperInvariant();
-            if (status == "COMPLETED") status = "RECEIVED";
-
-            if (string.IsNullOrWhiteSpace(status))
+            // 預設一律建立為 PENDING（待進貨驗收），僅當明確勾選 directStockIn / immediateReceive 才立即入庫 (RECEIVED)
+            bool autoReceive = false;
+            foreach (var bKey in new[] { "directStockIn", "DirectStockIn", "immediateReceive", "ImmediateReceive" })
             {
-                bool autoReceive = false;
-                foreach (var bKey in new[] { "directStockIn", "DirectStockIn", "immediateReceive", "ImmediateReceive", "isCompleted", "IsCompleted", "autoComplete" })
+                if (body.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    body.TryGetProperty(bKey, out var bProp) &&
+                    bProp.ValueKind == System.Text.Json.JsonValueKind.True)
                 {
-                    if (body.TryGetProperty(bKey, out var bProp) && bProp.ValueKind == System.Text.Json.JsonValueKind.True)
-                    {
-                        autoReceive = true;
-                        break;
-                    }
+                    autoReceive = true;
+                    break;
                 }
-                status = autoReceive ? "RECEIVED" : "PENDING";
             }
+            string status = autoReceive ? "RECEIVED" : "PENDING";
 
             var parsedDetails = new List<PurchaseOrderDetail>();
             foreach (var itemEl in itemsArray.EnumerateArray())
@@ -610,7 +1291,9 @@ namespace prjMeteoStyle.Controllers
 
                 await _db.SaveChangesAsync();
                 await tx.CommitAsync();
-                string stockMsg = status == "RECEIVED" ? "並已同步增加庫存件數！" : "（狀態：待驗收）";
+                string stockMsg = status == "RECEIVED"
+                    ? "並已同步增加庫存件數！"
+                    : "（狀態：待進貨驗收，請至分頁 4 按「驗收」入庫）";
                 return Ok(new { success = true, message = $"進貨單 PO-{po.PoId:D6} 建立成功！（總金額 NT$ {totalAmount:N0}）{stockMsg}" });
             }
             catch (Exception ex)
@@ -650,7 +1333,7 @@ namespace prjMeteoStyle.Controllers
 
             if (po == null) return NotFound(new { success = false, message = "找不到該筆進貨單" });
             if (po.Status == "RECEIVED" || po.Status == "COMPLETED")
-                return BadRequest(new { success = false, message = "此進貨單已入庫" });
+                return BadRequest(new { success = false, message = "此進貨單已驗收入庫" });
 
             using var tx = await _db.Database.BeginTransactionAsync();
             try
@@ -663,7 +1346,7 @@ namespace prjMeteoStyle.Controllers
 
                 await _db.SaveChangesAsync();
                 await tx.CommitAsync();
-                return Ok(new { success = true, message = $"進貨單 PO-{po.PoId:D6} 已完成驗收入庫！" });
+                return Ok(new { success = true, message = $"進貨單 PO-{po.PoId:D6} 已完成驗收入庫，庫存數量已同步增加！" });
             }
             catch (Exception ex)
             {
@@ -1147,8 +1830,136 @@ namespace prjMeteoStyle.Controllers
         }
 
         // =========================================================================
-        // 私有輔助方法：庫存累加、穿搭層次與角色標準化、JSON 彈性解析
+        // 7. 經濟部商工行政資料開放平臺 - 統一編號查詢代理 (GET: /api/backend/company-lookup/{vat})
         // =========================================================================
+        [HttpGet("company-lookup/{vat}")]
+        public async Task<IActionResult> LookupCompanyByVat(string vat)
+        {
+            string cleanVat = (vat ?? string.Empty).Trim();
+            if (cleanVat.Length != 8 || !cleanVat.All(char.IsDigit))
+                return BadRequest(new { success = false, message = "統一編號必須為 8 碼純數字" });
+
+            var client = _httpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(12);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (MeteoStyle-Admin)");
+
+            string companyApiUrl =
+                $"https://data.gcis.nat.gov.tw/od/data/api/59536A3C-39D6-4845-A6C8-7F6862161743?$format=json&$filter=Business_Accounting_NO%20eq%20{cleanVat}&$skip=0&$top=1";
+
+            string businessApiUrl =
+                $"https://data.gcis.nat.gov.tw/od/data/api/7E6AFA72-AD6A-46D3-8681-ED77951D912D?$format=json&$filter=President_No%20eq%20{cleanVat}&$skip=0&$top=1";
+
+            string g0vFallbackUrl = $"https://company.g0v.ronny.tw/api/show/{cleanVat}";
+
+            try
+            {
+                var res1 = await client.GetAsync(companyApiUrl);
+                if (res1.IsSuccessStatusCode)
+                {
+                    string json1 = await res1.Content.ReadAsStringAsync();
+                    if (!string.IsNullOrWhiteSpace(json1) && json1.TrimStart().StartsWith("["))
+                    {
+                        using var doc = JsonDocument.Parse(json1);
+                        if (doc.RootElement.GetArrayLength() > 0)
+                        {
+                            var item = doc.RootElement[0];
+                            string name = GetJsonStr(item, "Company_Name");
+                            if (!string.IsNullOrWhiteSpace(name))
+                            {
+                                return Ok(new
+                                {
+                                    success = true,
+                                    source = "經濟部商工行政資料開放平臺（公司登記）",
+                                    vat = cleanVat,
+                                    companyName = name,
+                                    responsibleName = GetJsonStr(item, "Responsible_Name"),
+                                    address = GetJsonStr(item, "Company_Location"),
+                                    statusDesc = GetJsonStr(item, "Company_Status_Desc")
+                                });
+                            }
+                        }
+                    }
+                }
+
+                var res2 = await client.GetAsync(businessApiUrl);
+                if (res2.IsSuccessStatusCode)
+                {
+                    string json2 = await res2.Content.ReadAsStringAsync();
+                    if (!string.IsNullOrWhiteSpace(json2) && json2.TrimStart().StartsWith("["))
+                    {
+                        using var doc = JsonDocument.Parse(json2);
+                        if (doc.RootElement.GetArrayLength() > 0)
+                        {
+                            var item = doc.RootElement[0];
+                            string name = GetJsonStr(item, "Business_Name");
+                            if (!string.IsNullOrWhiteSpace(name))
+                            {
+                                return Ok(new
+                                {
+                                    success = true,
+                                    source = "經濟部商工行政資料開放平臺（商業登記）",
+                                    vat = cleanVat,
+                                    companyName = name,
+                                    responsibleName = GetJsonStr(item, "Responsible_Name"),
+                                    address = GetJsonStr(item, "Business_Address"),
+                                    statusDesc = GetJsonStr(item, "Business_Current_Status_Desc")
+                                });
+                            }
+                        }
+                    }
+                }
+
+                var res3 = await client.GetAsync(g0vFallbackUrl);
+                if (res3.IsSuccessStatusCode)
+                {
+                    string json3 = await res3.Content.ReadAsStringAsync();
+                    using var doc = JsonDocument.Parse(json3);
+                    if (doc.RootElement.TryGetProperty("data", out var dataEl) && dataEl.ValueKind == JsonValueKind.Object)
+                    {
+                        string name = GetJsonStr(dataEl, "公司名稱", "商業名稱", "名稱");
+                        if (!string.IsNullOrWhiteSpace(name))
+                        {
+                            return Ok(new
+                            {
+                                success = true,
+                                source = "經濟部商工開放資料鏡像",
+                                vat = cleanVat,
+                                companyName = name,
+                                responsibleName = GetJsonStr(dataEl, "負責人姓名", "代表人姓名"),
+                                address = GetJsonStr(dataEl, "公司所在地", "營業地址", "地址"),
+                                statusDesc = GetJsonStr(dataEl, "公司狀況", "現況")
+                            });
+                        }
+                    }
+                }
+
+                return NotFound(new
+                {
+                    success = false,
+                    message = $"查無統一編號「{cleanVat}」的公司或商業登記資料（或本機 IP 尚未申請經濟部 API 白名單）"
+                });
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { success = false, message = $"查詢統編例外：{ex.Message}" });
+            }
+        }
+
+        // =========================================================================
+        // 私有輔助方法：庫存累加、穿搭層次與角色標準化、動態主題讀取、反射與 JSON 解析
+        // =========================================================================
+        private List<object> GetStyleThemeEntities()
+        {
+            var themeProp = _db.GetType().GetProperties()
+                .FirstOrDefault(p => p.Name.Contains("Theme", StringComparison.OrdinalIgnoreCase) &&
+                                     p.PropertyType.IsGenericType &&
+                                     p.PropertyType.GetGenericTypeDefinition() == typeof(DbSet<>));
+
+            if (themeProp == null) return new List<object>();
+            var queryable = themeProp.GetValue(_db) as System.Collections.IEnumerable;
+            return queryable?.Cast<object>().ToList() ?? new List<object>();
+        }
+
         private async Task UpsertInventoryAsync(long warehouseId, long variantId, int addQty)
         {
             var inv = await _db.Inventories
@@ -1198,6 +2009,50 @@ namespace prjMeteoStyle.Controllers
                 "STAFF" or "一般專員" or "員工" or "門市人員" => "STAFF",
                 _ => "STAFF"
             };
+        }
+
+        private static object? GetEntityPropValue(object entity, params string[] propNames)
+        {
+            var type = entity.GetType();
+            foreach (var pName in propNames)
+            {
+                var prop = type.GetProperty(pName);
+                if (prop != null)
+                {
+                    var val = prop.GetValue(entity);
+                    if (val != null) return val;
+                }
+            }
+            return null;
+        }
+
+        private static string GetEntityPropStr(object entity, params string[] propNames)
+            => GetEntityPropValue(entity, propNames)?.ToString()?.Trim() ?? string.Empty;
+
+        private static void SetEntityPropIfExists(object entity, object? value, params string[] propNames)
+        {
+            if (value == null) return;
+            var type = entity.GetType();
+            foreach (var pName in propNames)
+            {
+                var prop = type.GetProperty(pName);
+                if (prop != null && prop.CanWrite)
+                {
+                    var targetType = Nullable.GetUnderlyingType(prop.PropertyType) ?? prop.PropertyType;
+                    if (targetType.IsInstanceOfType(value))
+                    {
+                        prop.SetValue(entity, value);
+                        return;
+                    }
+                    try
+                    {
+                        var converted = Convert.ChangeType(value, targetType);
+                        prop.SetValue(entity, converted);
+                        return;
+                    }
+                    catch { }
+                }
+            }
         }
 
         private static System.Text.Json.JsonElement UnwrapJsonBody(System.Text.Json.JsonElement root)
