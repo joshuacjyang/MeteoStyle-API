@@ -44,7 +44,7 @@ namespace prjMeteoStyle.Controllers;
 [Route("api/members")]
 //只允許在開發環境使用
 [DevelopmentOnly]
-public sealed class MembersController(MeteoStyleContext context) : ControllerBase
+public sealed partial class MembersController(MeteoStyleContext context) : ControllerBase
 {
     private const string DemoPasswordPlaceholder = "DEMO_ONLY_NOT_A_LOGIN_HASH";
     private const string PasswordHashPrefix = "ASP.NET Core Identity password hash (version 3):";
@@ -557,7 +557,13 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return Unauthorized();
         }
 
-        var body = await context.UserStyleProfiles
+        var body = await ReadMemberBodyAsync(memberId, cancellationToken);
+        return body is null ? NoContent() : Ok(body);
+    }
+
+    private Task<MemberBodyResponse?> ReadMemberBodyAsync(long memberId, CancellationToken cancellationToken)
+    {
+        return context.UserStyleProfiles
             .AsNoTracking()
             .Where(profile => profile.UserId == memberId &&
                 (profile.HeightCm != null || profile.WeightKg != null || profile.ColdSensitivity != null))
@@ -567,8 +573,6 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
                 profile.ColdSensitivity,
                 DateTime.SpecifyKind(profile.UpdatedAt, DateTimeKind.Utc)))
             .SingleOrDefaultAsync(cancellationToken);
-
-        return body is null ? NoContent() : Ok(body);
     }
 
     [Authorize]
@@ -581,20 +585,28 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return Unauthorized();
         }
 
+        return await SaveBodyAsync(memberId, request.Height, request.Weight, request.ColdSensitivity, cancellationToken);
+    }
+
+    private async Task<ActionResult<MemberBodyResponse>> SaveBodyAsync(
+        long memberId, decimal? height, decimal? weight, int? coldSensitivity, CancellationToken cancellationToken)
+    {
         // 資料庫的身高和體重各存到小數點後一位。
-        var height = decimal.Round(request.Height!.Value, 1, MidpointRounding.AwayFromZero);
-        var weight = decimal.Round(request.Weight!.Value, 1, MidpointRounding.AwayFromZero);
+        if (height.HasValue)
+            height = decimal.Round(height.Value, 1, MidpointRounding.AwayFromZero);
+        if (weight.HasValue)
+            weight = decimal.Round(weight.Value, 1, MidpointRounding.AwayFromZero);
         var updatedAt = DateTime.UtcNow;
 
-        var updated = await UpdateBodyFieldsAsync(memberId, height, weight, request.ColdSensitivity, updatedAt, cancellationToken);
-        if (updated == 0)
+        var updated = await UpdateBodyFieldsAsync(memberId, height, weight, coldSensitivity, updatedAt, cancellationToken);
+        if (updated == 0 && (height.HasValue || weight.HasValue || coldSensitivity.HasValue))
         {
             var profile = new UserStyleProfile
             {
                 UserId = memberId,
                 HeightCm = height,
                 WeightKg = weight,
-                ColdSensitivity = request.ColdSensitivity,
+                ColdSensitivity = coldSensitivity,
                 UpdatedAt = updatedAt
             };
             context.UserStyleProfiles.Add(profile);
@@ -607,11 +619,11 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             {
                 // 另一個請求先建了同一個會員的資料，就改成更新該筆。
                 context.Entry(profile).State = EntityState.Detached;
-                await UpdateBodyFieldsAsync(memberId, height, weight, request.ColdSensitivity, updatedAt, cancellationToken);
+                await UpdateBodyFieldsAsync(memberId, height, weight, coldSensitivity, updatedAt, cancellationToken);
             }
         }
 
-        return Ok(new MemberBodyResponse(height, weight, request.ColdSensitivity, updatedAt));
+        return Ok(new MemberBodyResponse(height, weight, coldSensitivity, updatedAt));
     }
 
     [Authorize]
@@ -667,8 +679,13 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return Unauthorized();
         }
 
+        return Ok(await ReadMemberAddressesAsync(memberId, cancellationToken));
+    }
+
+    private Task<List<MemberAddressResponse>> ReadMemberAddressesAsync(long memberId, CancellationToken cancellationToken)
+    {
         // 只查這個會員的地址，預設地址排第一筆。
-        var addresses = await context.UserAddresses
+        return context.UserAddresses
             .AsNoTracking()
             .Where(address => address.UserId == memberId)
             .OrderByDescending(address => address.IsDefault)
@@ -681,8 +698,6 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
                 address.AddressLine,
                 address.IsDefault))
             .ToListAsync(cancellationToken);
-
-        return Ok(addresses);
     }
     //==========================================================================
    
@@ -705,6 +720,11 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return Unauthorized();
         }
 
+        return await CreateAddressAsync(memberId, request, cancellationToken);
+    }
+
+    private async Task<ActionResult<MemberAddressResponse>> CreateAddressAsync(long memberId, SaveMemberAddressRequest request, CancellationToken cancellationToken)
+    {
         // 如果這位會員還沒有地址，這一筆就是預設地址。
         bool hasAddresses = await context.UserAddresses.AnyAsync(
             address => address.UserId == memberId,
@@ -770,6 +790,11 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return Unauthorized();
         }
 
+        return await UpdateAddressAsync(memberId, addressId, request, cancellationToken);
+    }
+
+    private async Task<ActionResult<MemberAddressResponse>> UpdateAddressAsync(long memberId, long addressId, SaveMemberAddressRequest request, CancellationToken cancellationToken)
+    {
         // 必須同時符合地址編號和登入會員編號，才是這位會員能修改的地址。
         var address = await context.UserAddresses.SingleOrDefaultAsync(
             item => item.AddressId == addressId && item.UserId == memberId,
@@ -825,6 +850,11 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return Unauthorized();
         }
 
+        return await DeleteAddressAsync(memberId, addressId, cancellationToken);
+    }
+
+    private async Task<IActionResult> DeleteAddressAsync(long memberId, long addressId, CancellationToken cancellationToken)
+    {
         // 地址編號和會員編號都要符合，才能刪除這一筆。
         var address = await context.UserAddresses.SingleOrDefaultAsync(
             item => item.AddressId == addressId && item.UserId == memberId,
@@ -870,6 +900,11 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return Unauthorized();
         }
 
+        return await SetDefaultAddressAsync(memberId, addressId, cancellationToken);
+    }
+
+    private async Task<IActionResult> SetDefaultAddressAsync(long memberId, long addressId, CancellationToken cancellationToken)
+    {
         // 後面兩次更新都只處理登入會員自己的地址。
         var memberAddresses = context.UserAddresses
             .Where(address => address.UserId == memberId);
