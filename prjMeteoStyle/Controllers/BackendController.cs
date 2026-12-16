@@ -917,7 +917,7 @@ namespace prjMeteoStyle.Controllers
         }
 
         // =========================================================================
-        // 1. Tab 1：紙本規格單 AI 掃描辨識 - GroqCloud 為主 + OpenRouter 免費視覺模型備援
+        // 1. Tab 1：紙本規格單 AI 掃描辨識 - GroqCloud (動態偵測可用視覺模型) + OpenRouter 免費備援
         // =========================================================================
         [HttpPost("ocr-scan")]
         public async Task<IActionResult> ScanProductSpecSheet()
@@ -932,16 +932,13 @@ namespace prjMeteoStyle.Controllers
             string mimeType = string.IsNullOrWhiteSpace(file.ContentType) ? "image/jpeg" : file.ContentType;
             string dataUrl = $"data:{mimeType};base64,{base64Image}";
 
-            // 讀取雙層金鑰設定（支援獨立設定 GroqApiKey / OpenRouterApiKey，亦自動相容舊的 AiVisionApiKey）
             string legacyKey = SanitizeApiKey(_config["AiVisionApiKey"]);
             string groqKey = SanitizeApiKey(_config["GroqApiKey"]);
             if (string.IsNullOrWhiteSpace(groqKey) && legacyKey.StartsWith("gsk_", StringComparison.OrdinalIgnoreCase))
                 groqKey = legacyKey;
 
             string openRouterKey = SanitizeApiKey(_config["OpenRouterApiKey"]);
-            if (string.IsNullOrWhiteSpace(openRouterKey) &&
-                !string.IsNullOrWhiteSpace(legacyKey) &&
-                !legacyKey.StartsWith("gsk_", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(openRouterKey) && legacyKey.StartsWith("sk-or-", StringComparison.OrdinalIgnoreCase))
                 openRouterKey = legacyKey;
 
             if (string.IsNullOrWhiteSpace(groqKey) && string.IsNullOrWhiteSpace(openRouterKey))
@@ -949,7 +946,7 @@ namespace prjMeteoStyle.Controllers
                 return BadRequest(new
                 {
                     success = false,
-                    message = "尚未設定 GroqApiKey 或 OpenRouterApiKey，請檢查 secrets.json 或 appsettings.json"
+                    message = "尚未設定 GroqApiKey 或 OpenRouterApiKey，請檢查 secrets.json"
                 });
             }
 
@@ -979,64 +976,107 @@ namespace prjMeteoStyle.Controllers
                 """;
 
             var client = _httpClientFactory.CreateClient();
-            client.Timeout = TimeSpan.FromSeconds(45);
+            client.Timeout = TimeSpan.FromSeconds(85);
 
             var errorLogs = new List<string>();
 
             // ---------------------------------------------------------------------
-            // 第一層（主引擎）：GroqCloud (meta-llama/llama-4-scout-17b-16e-instruct)
+            // 第一層（主引擎）：GroqCloud（自動查詢目前金鑰有權限的視覺模型）
             // ---------------------------------------------------------------------
             if (!string.IsNullOrWhiteSpace(groqKey))
             {
                 try
                 {
-                    var groqUri = new Uri("https://api.groq.com/openai/v1/chat/completions");
-                    var groqReqBody = new
+                    var availableGroqModels = new List<string>();
+                    using (var listCts = new CancellationTokenSource(TimeSpan.FromSeconds(8)))
+                    using (var listReq = new HttpRequestMessage(HttpMethod.Get, "https://api.groq.com/openai/v1/models"))
                     {
-                        model = "meta-llama/llama-4-scout-17b-16e-instruct",
-                        temperature = 0.1,
-                        response_format = new { type = "json_object" },
-                        messages = new object[]
+                        listReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", groqKey);
+                        using var listRes = await client.SendAsync(listReq, listCts.Token);
+                        if (listRes.IsSuccessStatusCode)
                         {
-                            new
+                            var listJson = await listRes.Content.ReadAsStringAsync(listCts.Token);
+                            using var doc = JsonDocument.Parse(listJson);
+                            if (doc.RootElement.TryGetProperty("data", out var dataArr) && dataArr.ValueKind == JsonValueKind.Array)
                             {
-                                role = "user",
-                                content = new object[]
+                                foreach (var m in dataArr.EnumerateArray())
                                 {
-                                    new { type = "text", text = promptText },
-                                    new { type = "image_url", image_url = new { url = dataUrl } }
+                                    var id = GetJsonStr(m, "id");
+                                    if (!string.IsNullOrWhiteSpace(id) &&
+                                        (id.Contains("llama-4", StringComparison.OrdinalIgnoreCase) ||
+                                         id.Contains("vision", StringComparison.OrdinalIgnoreCase) ||
+                                         id.Contains("-vl", StringComparison.OrdinalIgnoreCase) ||
+                                         id.Contains("qwen", StringComparison.OrdinalIgnoreCase)))
+                                    {
+                                        availableGroqModels.Add(id);
+                                    }
                                 }
                             }
                         }
-                    };
-
-                    using var groqReq = new HttpRequestMessage(HttpMethod.Post, groqUri)
-                    {
-                        Content = new StringContent(JsonSerializer.Serialize(groqReqBody), Encoding.UTF8, "application/json")
-                    };
-                    groqReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", groqKey);
-                    groqReq.Headers.Accept.ParseAdd("application/json");
-
-                    using var groqRes = await client.SendAsync(groqReq);
-                    string groqResStr = await groqRes.Content.ReadAsStringAsync();
-
-                    if (groqRes.IsSuccessStatusCode)
-                    {
-                        var parsed = ExtractJsonObjectFromChatResponse(groqResStr);
-                        if (parsed != null)
-                        {
-                            return Ok(new
-                            {
-                                success = true,
-                                provider = "GroqCloud (llama-4-scout-17b-16e-instruct)",
-                                data = parsed
-                            });
-                        }
-                        errorLogs.Add("Groq 回傳內容無法解析為 JSON");
                     }
-                    else
+
+                    if (availableGroqModels.Count == 0)
                     {
-                        errorLogs.Add($"Groq ({groqRes.StatusCode}): {groqResStr}");
+                        availableGroqModels.AddRange(new[]
+                        {
+                            "meta-llama/llama-4-scout-17b-16e-instruct",
+                            "meta-llama/llama-4-maverick-17b-128e-instruct"
+                        });
+                    }
+
+                    var groqUri = new Uri("https://api.groq.com/openai/v1/chat/completions");
+                    foreach (var modelId in availableGroqModels)
+                    {
+                        try
+                        {
+                            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(18));
+                            var groqReqBody = new
+                            {
+                                model = modelId,
+                                temperature = 0.1,
+                                response_format = new { type = "json_object" },
+                                messages = new object[]
+                                {
+                                    new
+                                    {
+                                        role = "user",
+                                        content = new object[]
+                                        {
+                                            new { type = "text", text = promptText },
+                                            new { type = "image_url", image_url = new { url = dataUrl } }
+                                        }
+                                    }
+                                }
+                            };
+
+                            using var groqReq = new HttpRequestMessage(HttpMethod.Post, groqUri)
+                            {
+                                Content = new StringContent(JsonSerializer.Serialize(groqReqBody), Encoding.UTF8, "application/json")
+                            };
+                            groqReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", groqKey);
+
+                            using var groqRes = await client.SendAsync(groqReq, cts.Token);
+                            string groqResStr = await groqRes.Content.ReadAsStringAsync(cts.Token);
+
+                            if (groqRes.IsSuccessStatusCode)
+                            {
+                                var parsed = ExtractJsonObjectFromChatResponse(groqResStr);
+                                if (parsed != null)
+                                {
+                                    return Ok(new
+                                    {
+                                        success = true,
+                                        provider = $"GroqCloud ({modelId})",
+                                        data = parsed
+                                    });
+                                }
+                            }
+                            errorLogs.Add($"Groq [{modelId}] ({groqRes.StatusCode})");
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            errorLogs.Add($"Groq [{modelId}] 逾時 (18s)");
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -1054,7 +1094,6 @@ namespace prjMeteoStyle.Controllers
                 var freeVisionModels = new[]
                 {
                     "google/gemma-3-27b-it:free",
-                    "nvidia/nemotron-nano-12b-v2-vl:free",
                     "qwen/qwen2.5-vl-72b-instruct:free",
                     "meta-llama/llama-4-scout:free",
                     "openrouter/free"
@@ -1064,6 +1103,7 @@ namespace prjMeteoStyle.Controllers
                 {
                     try
                     {
+                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                         var orReqBody = new
                         {
                             model = modelName,
@@ -1091,8 +1131,8 @@ namespace prjMeteoStyle.Controllers
                         orReq.Headers.Add("X-Title", "MeteoStyle Admin");
                         orReq.Headers.Accept.ParseAdd("application/json");
 
-                        using var orRes = await client.SendAsync(orReq);
-                        string orResStr = await orRes.Content.ReadAsStringAsync();
+                        using var orRes = await client.SendAsync(orReq, cts.Token);
+                        string orResStr = await orRes.Content.ReadAsStringAsync(cts.Token);
 
                         if (orRes.IsSuccessStatusCode)
                         {
@@ -1114,6 +1154,10 @@ namespace prjMeteoStyle.Controllers
                             orRes.StatusCode == System.Net.HttpStatusCode.PaymentRequired)
                             break;
                     }
+                    catch (OperationCanceledException)
+                    {
+                        errorLogs.Add($"OpenRouter [{modelName}] 逾時 (15s)");
+                    }
                     catch (Exception ex)
                     {
                         errorLogs.Add($"OpenRouter [{modelName}] 例外: {ex.Message}");
@@ -1124,7 +1168,7 @@ namespace prjMeteoStyle.Controllers
             return StatusCode(502, new
             {
                 success = false,
-                message = $"AI 視覺辨識失敗（主引擎 Groq 與備援 OpenRouter 皆未成功）：{string.Join(" | ", errorLogs)}"
+                message = $"視覺辨識失敗（請確認 Groq 專案已開啟 Llama 4 模型權限，或於 secrets.json 填入有效的 OpenRouterApiKey）：{string.Join(" | ", errorLogs)}"
             });
         }
 
@@ -1297,7 +1341,6 @@ namespace prjMeteoStyle.Controllers
             if (validSupplierId == 0 || validWarehouseId == 0 || validEmployeeId == 0)
                 return BadRequest(new { success = false, message = "請先在「3. 基礎資料管理」建立至少一筆供應廠商、倉庫與員工資料" });
 
-            // 預設一律建立為 PENDING（待進貨驗收），僅當明確勾選 directStockIn / immediateReceive 才立即入庫 (RECEIVED)
             bool autoReceive = false;
             foreach (var bKey in new[] { "directStockIn", "DirectStockIn", "immediateReceive", "ImmediateReceive" })
             {
