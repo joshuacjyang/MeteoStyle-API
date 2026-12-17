@@ -917,7 +917,7 @@ namespace prjMeteoStyle.Controllers
         }
 
         // =========================================================================
-        // 1. Tab 1：紙本規格單 AI 掃描辨識 - OpenRouter 免費多模態視覺辨識（含自動備援）
+        // 1. Tab 1：紙本規格單 AI 掃描辨識 - GroqCloud (動態偵測可用視覺模型) + OpenRouter 免費備援
         // =========================================================================
         [HttpPost("ocr-scan")]
         public async Task<IActionResult> ScanProductSpecSheet()
@@ -930,16 +930,25 @@ namespace prjMeteoStyle.Controllers
             await file.CopyToAsync(ms);
             string base64Image = Convert.ToBase64String(ms.ToArray());
             string mimeType = string.IsNullOrWhiteSpace(file.ContentType) ? "image/jpeg" : file.ContentType;
+            string dataUrl = $"data:{mimeType};base64,{base64Image}";
 
-            string? rawToken = _config["AiVisionApiKey"];
-            string token = new string((rawToken ?? string.Empty)
-                .Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-')
-                .ToArray());
+            string legacyKey = SanitizeApiKey(_config["AiVisionApiKey"]);
+            string groqKey = SanitizeApiKey(_config["GroqApiKey"]);
+            if (string.IsNullOrWhiteSpace(groqKey) && legacyKey.StartsWith("gsk_", StringComparison.OrdinalIgnoreCase))
+                groqKey = legacyKey;
 
-            if (string.IsNullOrWhiteSpace(token))
-                return BadRequest(new { success = false, message = "尚未設定 AiVisionApiKey，請檢查 appsettings.json" });
+            string openRouterKey = SanitizeApiKey(_config["OpenRouterApiKey"]);
+            if (string.IsNullOrWhiteSpace(openRouterKey) && legacyKey.StartsWith("sk-or-", StringComparison.OrdinalIgnoreCase))
+                openRouterKey = legacyKey;
 
-            string keyHint = token.Length >= 8 ? $"{token[..8]}...(共{token.Length}碼)" : $"過短({token.Length}碼)";
+            if (string.IsNullOrWhiteSpace(groqKey) && string.IsNullOrWhiteSpace(openRouterKey))
+            {
+                return BadRequest(new
+                {
+                    success = false,
+                    message = "尚未設定 GroqApiKey 或 OpenRouterApiKey，請檢查 secrets.json"
+                });
+            }
 
             var promptText = """
                 你是一個服飾進貨規格單 OCR 解析助手。請辨識圖片中的商品規格表，並嚴格只輸出合法的純 JSON 物件（不要包含 Markdown 標記或任何解釋文字）：
@@ -966,91 +975,201 @@ namespace prjMeteoStyle.Controllers
                 }
                 """;
 
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
+            var client = _httpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(85);
 
-            try
+            var errorLogs = new List<string>();
+
+            // ---------------------------------------------------------------------
+            // 第一層（主引擎）：GroqCloud（自動查詢目前金鑰有權限的視覺模型）
+            // ---------------------------------------------------------------------
+            if (!string.IsNullOrWhiteSpace(groqKey))
             {
-                var chatUri = new UriBuilder("https", "openrouter.ai", 443, "/api/v1/chat/completions").Uri;
-                string dataUrl = $"data:{mimeType};base64,{base64Image}";
+                try
+                {
+                    var availableGroqModels = new List<string>();
+                    using (var listCts = new CancellationTokenSource(TimeSpan.FromSeconds(8)))
+                    using (var listReq = new HttpRequestMessage(HttpMethod.Get, "https://api.groq.com/openai/v1/models"))
+                    {
+                        listReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", groqKey);
+                        using var listRes = await client.SendAsync(listReq, listCts.Token);
+                        if (listRes.IsSuccessStatusCode)
+                        {
+                            var listJson = await listRes.Content.ReadAsStringAsync(listCts.Token);
+                            using var doc = JsonDocument.Parse(listJson);
+                            if (doc.RootElement.TryGetProperty("data", out var dataArr) && dataArr.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var m in dataArr.EnumerateArray())
+                                {
+                                    var id = GetJsonStr(m, "id");
+                                    if (!string.IsNullOrWhiteSpace(id) &&
+                                        (id.Contains("llama-4", StringComparison.OrdinalIgnoreCase) ||
+                                         id.Contains("vision", StringComparison.OrdinalIgnoreCase) ||
+                                         id.Contains("-vl", StringComparison.OrdinalIgnoreCase) ||
+                                         id.Contains("qwen", StringComparison.OrdinalIgnoreCase)))
+                                    {
+                                        availableGroqModels.Add(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
 
+                    if (availableGroqModels.Count == 0)
+                    {
+                        availableGroqModels.AddRange(new[]
+                        {
+                            "meta-llama/llama-4-scout-17b-16e-instruct",
+                            "meta-llama/llama-4-maverick-17b-128e-instruct"
+                        });
+                    }
+
+                    var groqUri = new Uri("https://api.groq.com/openai/v1/chat/completions");
+                    foreach (var modelId in availableGroqModels)
+                    {
+                        try
+                        {
+                            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(18));
+                            var groqReqBody = new
+                            {
+                                model = modelId,
+                                temperature = 0.1,
+                                response_format = new { type = "json_object" },
+                                messages = new object[]
+                                {
+                                    new
+                                    {
+                                        role = "user",
+                                        content = new object[]
+                                        {
+                                            new { type = "text", text = promptText },
+                                            new { type = "image_url", image_url = new { url = dataUrl } }
+                                        }
+                                    }
+                                }
+                            };
+
+                            using var groqReq = new HttpRequestMessage(HttpMethod.Post, groqUri)
+                            {
+                                Content = new StringContent(JsonSerializer.Serialize(groqReqBody), Encoding.UTF8, "application/json")
+                            };
+                            groqReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", groqKey);
+
+                            using var groqRes = await client.SendAsync(groqReq, cts.Token);
+                            string groqResStr = await groqRes.Content.ReadAsStringAsync(cts.Token);
+
+                            if (groqRes.IsSuccessStatusCode)
+                            {
+                                var parsed = ExtractJsonObjectFromChatResponse(groqResStr);
+                                if (parsed != null)
+                                {
+                                    return Ok(new
+                                    {
+                                        success = true,
+                                        provider = $"GroqCloud ({modelId})",
+                                        data = parsed
+                                    });
+                                }
+                            }
+                            errorLogs.Add($"Groq [{modelId}] ({groqRes.StatusCode})");
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            errorLogs.Add($"Groq [{modelId}] 逾時 (18s)");
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    errorLogs.Add($"Groq 例外: {ex.Message}");
+                }
+            }
+
+            // ---------------------------------------------------------------------
+            // 第二層（備援引擎）：OpenRouter (:free 免費視覺模型自動輪詢)
+            // ---------------------------------------------------------------------
+            if (!string.IsNullOrWhiteSpace(openRouterKey))
+            {
+                var orUri = new Uri("https://openrouter.ai/api/v1/chat/completions");
                 var freeVisionModels = new[]
                 {
                     "google/gemma-3-27b-it:free",
                     "qwen/qwen2.5-vl-72b-instruct:free",
                     "meta-llama/llama-4-scout:free",
-                    "mistralai/mistral-small-3.1-24b-instruct:free",
                     "openrouter/free"
                 };
 
-                HttpResponseMessage? res = null;
-                string resStr = string.Empty;
-
                 foreach (var modelName in freeVisionModels)
                 {
-                    var reqBody = new
+                    try
                     {
-                        model = modelName,
-                        temperature = 0.1,
-                        messages = new object[]
+                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                        var orReqBody = new
                         {
-                            new
+                            model = modelName,
+                            temperature = 0.1,
+                            messages = new object[]
                             {
-                                role = "user",
-                                content = new object[]
+                                new
                                 {
-                                    new { type = "text", text = promptText },
-                                    new { type = "image_url", image_url = new { url = dataUrl } }
+                                    role = "user",
+                                    content = new object[]
+                                    {
+                                        new { type = "text", text = promptText },
+                                        new { type = "image_url", image_url = new { url = dataUrl } }
+                                    }
                                 }
                             }
+                        };
+
+                        using var orReq = new HttpRequestMessage(HttpMethod.Post, orUri)
+                        {
+                            Content = new StringContent(JsonSerializer.Serialize(orReqBody), Encoding.UTF8, "application/json")
+                        };
+                        orReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", openRouterKey);
+                        orReq.Headers.Add("HTTP-Referer", "http://localhost:5183");
+                        orReq.Headers.Add("X-Title", "MeteoStyle Admin");
+                        orReq.Headers.Accept.ParseAdd("application/json");
+
+                        using var orRes = await client.SendAsync(orReq, cts.Token);
+                        string orResStr = await orRes.Content.ReadAsStringAsync(cts.Token);
+
+                        if (orRes.IsSuccessStatusCode)
+                        {
+                            var parsed = ExtractJsonObjectFromChatResponse(orResStr);
+                            if (parsed != null)
+                            {
+                                return Ok(new
+                                {
+                                    success = true,
+                                    provider = $"OpenRouter Fallback ({modelName})",
+                                    data = parsed
+                                });
+                            }
                         }
-                    };
 
-                    string jsonPayload = JsonSerializer.Serialize(reqBody);
-                    using var req = new HttpRequestMessage(HttpMethod.Post, chatUri)
+                        errorLogs.Add($"OpenRouter [{modelName}] ({orRes.StatusCode})");
+
+                        if (orRes.StatusCode == System.Net.HttpStatusCode.Unauthorized ||
+                            orRes.StatusCode == System.Net.HttpStatusCode.PaymentRequired)
+                            break;
+                    }
+                    catch (OperationCanceledException)
                     {
-                        Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json")
-                    };
-                    req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-                    req.Headers.Add("HTTP-Referer", "http://localhost:5183");
-                    req.Headers.Add("X-Title", "MeteoStyle Admin");
-                    req.Headers.Accept.ParseAdd("application/json");
-
-                    res = await client.SendAsync(req);
-                    resStr = await res.Content.ReadAsStringAsync();
-
-                    if (res.IsSuccessStatusCode)
-                        break;
-
-                    if (res.StatusCode == System.Net.HttpStatusCode.Unauthorized ||
-                        res.StatusCode == System.Net.HttpStatusCode.PaymentRequired)
-                        break;
+                        errorLogs.Add($"OpenRouter [{modelName}] 逾時 (15s)");
+                    }
+                    catch (Exception ex)
+                    {
+                        errorLogs.Add($"OpenRouter [{modelName}] 例外: {ex.Message}");
+                    }
                 }
-
-                if (res == null || !res.IsSuccessStatusCode)
-                    return StatusCode((int)(res?.StatusCode ?? System.Net.HttpStatusCode.BadRequest),
-                        new { success = false, message = $"OpenRouter API 呼叫失敗 ({res?.StatusCode}) [{keyHint}]：{resStr}" });
-
-                using var doc = JsonDocument.Parse(resStr);
-                var rawContent = doc.RootElement
-                    .GetProperty("choices")[0]
-                    .GetProperty("message")
-                    .GetProperty("content")
-                    .GetString() ?? "{}";
-
-                int startIdx = rawContent.IndexOf('{');
-                int endIdx = rawContent.LastIndexOf('}');
-                if (startIdx >= 0 && endIdx > startIdx)
-                {
-                    rawContent = rawContent.Substring(startIdx, endIdx - startIdx + 1);
-                }
-
-                var parsedData = JsonSerializer.Deserialize<object>(rawContent);
-                return Ok(new { success = true, data = parsedData });
             }
-            catch (Exception ex)
+
+            return StatusCode(502, new
             {
-                return StatusCode(500, new { success = false, message = $"AI 掃描解析例外 [{keyHint}]：{ex.Message}" });
-            }
+                success = false,
+                message = $"視覺辨識失敗（請確認 Groq 專案已開啟 Llama 4 模型權限，或於 secrets.json 填入有效的 OpenRouterApiKey）：{string.Join(" | ", errorLogs)}"
+            });
         }
 
         // =========================================================================
@@ -1222,7 +1341,6 @@ namespace prjMeteoStyle.Controllers
             if (validSupplierId == 0 || validWarehouseId == 0 || validEmployeeId == 0)
                 return BadRequest(new { success = false, message = "請先在「3. 基礎資料管理」建立至少一筆供應廠商、倉庫與員工資料" });
 
-            // 預設一律建立為 PENDING（待進貨驗收），僅當明確勾選 directStockIn / immediateReceive 才立即入庫 (RECEIVED)
             bool autoReceive = false;
             foreach (var bKey in new[] { "directStockIn", "DirectStockIn", "immediateReceive", "ImmediateReceive" })
             {
@@ -1946,8 +2064,39 @@ namespace prjMeteoStyle.Controllers
         }
 
         // =========================================================================
-        // 私有輔助方法：庫存累加、穿搭層次與角色標準化、動態主題讀取、反射與 JSON 解析
+        // 私有輔助方法：OCR JSON 擷取、庫存累加、穿搭層次與角色標準化、動態主題讀取、反射與 JSON 解析
         // =========================================================================
+        private static string SanitizeApiKey(string? rawToken)
+            => new string((rawToken ?? string.Empty)
+                .Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-')
+                .ToArray());
+
+        private static object? ExtractJsonObjectFromChatResponse(string responseJson)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(responseJson);
+                var rawContent = doc.RootElement
+                    .GetProperty("choices")[0]
+                    .GetProperty("message")
+                    .GetProperty("content")
+                    .GetString() ?? "{}";
+
+                int startIdx = rawContent.IndexOf('{');
+                int endIdx = rawContent.LastIndexOf('}');
+                if (startIdx >= 0 && endIdx > startIdx)
+                {
+                    rawContent = rawContent.Substring(startIdx, endIdx - startIdx + 1);
+                }
+
+                return JsonSerializer.Deserialize<object>(rawContent);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         private List<object> GetStyleThemeEntities()
         {
             var themeProp = _db.GetType().GetProperties()
