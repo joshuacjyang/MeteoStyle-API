@@ -951,12 +951,19 @@ namespace prjMeteoStyle.Controllers
             }
 
             var promptText = """
-                你是一個服飾進貨規格單 OCR 解析助手。請辨識圖片中的商品規格表，並嚴格只輸出合法的純 JSON 物件（不要包含 Markdown 標記或任何解釋文字）。
-                注意：variants 陣列中每一筆的 skuCode 必須唯一不可重複，若原表格只有商品編號與尺寸，請組合成「商品編號-尺寸」（例如 MS-001-S、MS-001-M）。
+                你是一個服飾進貨規格單 OCR 解析助手。請辨識圖片中的商品資訊，並嚴格只輸出合法的純 JSON 物件（不要包含 Markdown 標記或任何解釋文字）。
+
+                重要規則：
+                1. productName 必須是實際的「商品名稱」（例如：純棉圓領上衣、經典圓領短袖T恤），絕對不可填入單據標題（例如：服裝進貨單、商品進貨規格單、採購單、出貨單）。
+                2. 若圖片是包含多種商品的進貨單表格（有多列不同商品名稱），請取表格中第一筆商品的「商品名稱」作為 productName，並取其「單價」作為 basePrice。
+                3. basePrice 請填入單價數字（若表格有「單價」欄則取該欄位，不可填 0）。
+                4. variants 陣列中每一筆的 skuCode 必須唯一不可重複；若原表格只有商品編號與尺寸，請組合成「商品編號-尺寸」（例如 MS-001-S、MS-001-M）。
+
+                輸出格式：
                 {
-                  "brandName": "品牌名稱",
-                  "categoryName": "分類名稱",
-                  "productName": "商品名稱",
+                  "brandName": "品牌或供應商名稱（去除有限公司等後綴亦可）",
+                  "categoryName": "分類名稱（例如：上衣/外套/長褲/襯衫）",
+                  "productName": "實際商品名稱",
                   "basePrice": 0,
                   "salePrice": null,
                   "minTempC": 10,
@@ -969,7 +976,7 @@ namespace prjMeteoStyle.Controllers
                       "skuCode": "貨號-尺寸",
                       "color": "顏色",
                       "size": "尺寸",
-                      "initialStock": 10,
+                      "initialStock": 0,
                       "safetyStock": 5
                     }
                   ]
@@ -1292,7 +1299,7 @@ namespace prjMeteoStyle.Controllers
                             {
                                 WarehouseId = targetWarehouseId,
                                 VariantId = variant.VariantId,
-                                StockQuantity = v.InitialStock,
+                                StockQuantity = 0, // 建檔一律為 0，必須透過進貨單驗收入庫
                                 SafetyStock = v.SafetyStock > 0 ? v.SafetyStock : 10,
                                 LastUpdated = DateTime.Now
                             });
@@ -1307,7 +1314,7 @@ namespace prjMeteoStyle.Controllers
                     success = true,
                     productId = product.ProductId,
                     imageUrl = savedImageUrl,
-                    message = $"商品「{product.ProductName}」建檔完成！" + (savedImageUrl != null ? "（照片已同步上傳）" : "")
+                    message = $"商品「{product.ProductName}」建檔完成！初始庫存為 0，請至「2. 進貨單建立與庫存管理」建立進貨單並驗收入庫。" + (savedImageUrl != null ? "（照片已同步上傳）" : "")
                 });
             }
             catch (Exception ex)
@@ -1362,18 +1369,8 @@ namespace prjMeteoStyle.Controllers
             if (validSupplierId == 0 || validWarehouseId == 0 || validEmployeeId == 0)
                 return BadRequest(new { success = false, message = "請先在「3. 基礎資料管理」建立至少一筆供應廠商、倉庫與員工資料" });
 
-            bool autoReceive = false;
-            foreach (var bKey in new[] { "directStockIn", "DirectStockIn", "immediateReceive", "ImmediateReceive" })
-            {
-                if (body.ValueKind == System.Text.Json.JsonValueKind.Object &&
-                    body.TryGetProperty(bKey, out var bProp) &&
-                    bProp.ValueKind == System.Text.Json.JsonValueKind.True)
-                {
-                    autoReceive = true;
-                    break;
-                }
-            }
-            string status = autoReceive ? "RECEIVED" : "PENDING";
+            // 一律建立為待驗收狀態，必須經分頁 4 驗收後才增加庫存
+            string status = "PENDING";
 
             var parsedDetails = new List<PurchaseOrderDetail>();
             foreach (var itemEl in itemsArray.EnumerateArray())
@@ -1421,18 +1418,11 @@ namespace prjMeteoStyle.Controllers
                 {
                     detail.PoId = po.PoId;
                     _db.PurchaseOrderDetails.Add(detail);
-
-                    if (status == "RECEIVED")
-                    {
-                        await UpsertInventoryAsync(validWarehouseId, detail.VariantId, detail.Quantity);
-                    }
                 }
 
                 await _db.SaveChangesAsync();
                 await tx.CommitAsync();
-                string stockMsg = status == "RECEIVED"
-                    ? "並已同步增加庫存件數！"
-                    : "（狀態：待進貨驗收，請至分頁 4 按「驗收」入庫）";
+                string stockMsg = "（狀態：待進貨驗收，請至分頁 4 按「驗收」入庫後增加庫存）";
                 return Ok(new { success = true, message = $"進貨單 PO-{po.PoId:D6} 建立成功！（總金額 NT$ {totalAmount:N0}）{stockMsg}" });
             }
             catch (Exception ex)
