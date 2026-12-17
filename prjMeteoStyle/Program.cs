@@ -11,10 +11,12 @@ using prjMeteoStyle.Services.Categories;
 using prjMeteoStyle.Services.Community;
 using prjMeteoStyle.Services.Favorites;
 using prjMeteoStyle.Services.Orders;
+using prjMeteoStyle.Services.OutfitRecommendations;
 using prjMeteoStyle.Services.Payments;
 using prjMeteoStyle.Services.Products;
 using prjMeteoStyle.Services.SizeCharts;
 using prjMeteoStyle.Services.Themes;
+using prjMeteoStyle.Services.Weather;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 var builder = WebApplication.CreateBuilder(args);
@@ -50,6 +52,15 @@ builder.Services.AddHostedService<OrderTimeoutService>(); // 每分鐘自動取�
 builder.Services.Configure<EcpayOptions>(builder.Configuration.GetSection("Ecpay"));
 builder.Services.AddScoped<IEcpayPaymentService, EcpayPaymentService>();
 builder.Services.AddScoped<IAdminOrderService, AdminOrderService>(); // 員工後台：訂單管理（出貨、已送達）
+builder.Services.AddHttpClient<IOutfitRecommendationService, OutfitRecommendationService>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(20);
+});
+builder.Services.AddMemoryCache();
+builder.Services.AddHttpClient<IWeatherService, WeatherService>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(5);
+});
 
 // ================================
 // 註冊 Controller（含循環參考忽略）、HttpClient 與 OpenAPI
