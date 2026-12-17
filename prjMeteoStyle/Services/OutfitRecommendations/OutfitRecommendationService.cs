@@ -85,12 +85,36 @@ namespace prjMeteoStyle.Services.OutfitRecommendations
                      })
                         .ToListAsync();
 
+            // 標題去掉縣市名稱和「MeteoStyle 官方｜」：資料庫不動，只改推薦時顯示、交給 AI 的標題
+            foreach (var c in candidates)
+            {
+                c.Title = CleanTitle(c.Title);
+            }
+
             return new ServiceResponse<List<OutfitCandidate>>
             {
                 Result = ServiceResult.Success,
                 Data = candidates,
             };
         }
+        // 整理穿搭標題（會員發的穿搭常寫縣市，例如「台北雨天通勤穿搭」，推薦給花蓮的人會很奇怪）
+        // 1. 去掉官方穿搭的前綴「MeteoStyle 官方｜」
+        // 2. 去掉 14 個縣市名稱，「臺」「台」兩種寫法都去
+        // 3. 去完變成空的（標題只有縣市），就用原本的標題
+        private static string CleanTitle(string title)
+        {
+            var result = title.Replace("MeteoStyle 官方｜", "");
+
+            foreach (var city in WeatherCities.All)
+            {
+                result = result.Replace(city.Name, "");                   // 臺北
+                result = result.Replace(city.Name.Replace("臺", "台"), ""); // 台北
+            }
+
+            result = result.Trim();
+            return string.IsNullOrWhiteSpace(result) ? title : result;
+        }
+
         private static string BuildUserPrompt(WeatherDto weather, List<OutfitCandidate> candidates, string? question)
         {
             // 1. 準備空白筆記本
