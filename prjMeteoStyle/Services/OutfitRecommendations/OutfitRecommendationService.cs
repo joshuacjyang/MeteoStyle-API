@@ -40,6 +40,7 @@ namespace prjMeteoStyle.Services.OutfitRecommendations
                                {"answer": "你的回答", "outfitIds": [推薦的穿搭編號]}
                                如果問題跟穿搭無關，`outfitIds` 給空的 `[]`。
                             7.回答中不要提到穿搭編號
+                            8. 推薦的幾套之間，盡量不要用到同一件單品，讓選擇多一點變化。
                             """;
         public async Task<ServiceResponse<List<OutfitCandidate>>> GetOutfitCandidatesAsync(string? styleCode)
         {
@@ -266,7 +267,10 @@ namespace prjMeteoStyle.Services.OutfitRecommendations
                 }
             }
 
-            var userPrompt = BuildUserPrompt(weatherRes.Data!, candidatesRes.Data!, question);
+            // 候選清單每次打亂順序：AI 和備案都比較常挑清單前面的，不打亂就容易一直推薦同幾套
+            var candidates = candidatesRes.Data!.OrderBy(_ => Random.Shared.Next()).ToList();
+
+            var userPrompt = BuildUserPrompt(weatherRes.Data!, candidates, question);
 
             // 呼叫 Gemini，失敗就轉交
             var aiRes = await CallGeminiAsync(userPrompt);
@@ -275,7 +279,7 @@ namespace prjMeteoStyle.Services.OutfitRecommendations
                 return new ServiceResponse<OutfitAssistantResponseDto>
                 {
                     Result = ServiceResult.Success,
-                    Data = BuildFallback(candidatesRes.Data!, weatherRes.Data!.Apparent)
+                    Data = BuildFallback(candidates, weatherRes.Data!.Apparent)
                 };
             }
 
@@ -294,13 +298,14 @@ namespace prjMeteoStyle.Services.OutfitRecommendations
                 return new ServiceResponse<OutfitAssistantResponseDto>
                 {
                     Result = ServiceResult.Success,
-                    Data = BuildFallback(candidatesRes.Data!, weatherRes.Data!.Apparent),
+                    Data = BuildFallback(candidates, weatherRes.Data!.Apparent),
                 };
             }
 
-            // 2. 從候選清單挑出 AI 選的
-            var outfits = candidatesRes.Data!
+            // 2. 從候選清單挑出 AI 選的，照 AI 給的順序排（清單已經打亂，不排的話順序會亂跳）
+            var outfits = candidates
                 .Where(c => ai.OutfitIds.Contains(c.OutfitId))
+                .OrderBy(c => ai.OutfitIds.IndexOf(c.OutfitId))
                 .ToList();
 
             // 3、4. 組成一包回傳
@@ -324,12 +329,26 @@ namespace prjMeteoStyle.Services.OutfitRecommendations
 
         private static OutfitAssistantResponseDto BuildFallback(List<OutfitCandidate> candidates, int temp)
         {
-            var picked = candidates.Where(c => c.Items.All(i =>
+            var fits = candidates.Where(c => c.Items.All(i =>
             (i.MinTempC == null || i.MinTempC <= temp) &&
             (i.MaxTempC == null || temp <= i.MaxTempC)))
-            .Take(3)
             .ToList();
 
+            // 先挑「跟已經挑的穿搭沒有共用單品」的；不夠 3 套再從剩下合溫度的補
+            var picked = new List<OutfitCandidate>();
+            var usedProducts = new HashSet<long>();
+            foreach (var c in fits)
+            {
+                if (picked.Count == 3) break;
+                if (c.Items.Any(i => usedProducts.Contains(i.ProductId))) continue;
+                picked.Add(c);
+                foreach (var i in c.Items) usedProducts.Add(i.ProductId);
+            }
+            foreach (var c in fits)
+            {
+                if (picked.Count == 3) break;
+                if (!picked.Contains(c)) picked.Add(c);
+            }
 
             if (picked.Count == 0)
             {
