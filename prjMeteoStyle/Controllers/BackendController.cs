@@ -951,7 +951,8 @@ namespace prjMeteoStyle.Controllers
             }
 
             var promptText = """
-                你是一個服飾進貨規格單 OCR 解析助手。請辨識圖片中的商品規格表，並嚴格只輸出合法的純 JSON 物件（不要包含 Markdown 標記或任何解釋文字）：
+                你是一個服飾進貨規格單 OCR 解析助手。請辨識圖片中的商品規格表，並嚴格只輸出合法的純 JSON 物件（不要包含 Markdown 標記或任何解釋文字）。
+                注意：variants 陣列中每一筆的 skuCode 必須唯一不可重複，若原表格只有商品編號與尺寸，請組合成「商品編號-尺寸」（例如 MS-001-S、MS-001-M）。
                 {
                   "brandName": "品牌名稱",
                   "categoryName": "分類名稱",
@@ -965,7 +966,7 @@ namespace prjMeteoStyle.Controllers
                   "description": "材質與商品描述",
                   "variants": [
                     {
-                      "skuCode": "貨號",
+                      "skuCode": "貨號-尺寸",
                       "color": "顏色",
                       "size": "尺寸",
                       "initialStock": 10,
@@ -1247,19 +1248,39 @@ namespace prjMeteoStyle.Controllers
 
                 if (dto.Variants != null && dto.Variants.Count > 0)
                 {
+                    var usedSkus = new HashSet<string>(
+                        await _db.ProductVariants.Select(x => x.Sku).ToListAsync(),
+                        StringComparer.OrdinalIgnoreCase);
+
                     foreach (var v in dto.Variants)
                     {
                         if (string.IsNullOrWhiteSpace(v.Color) && string.IsNullOrWhiteSpace(v.Size))
                             continue;
 
+                        string color = string.IsNullOrWhiteSpace(v.Color) ? "單一色" : v.Color.Trim();
+                        string size = string.IsNullOrWhiteSpace(v.Size) ? "F" : v.Size.Trim();
+                        string baseSku = string.IsNullOrWhiteSpace(v.SkuCode)
+                            ? $"SKU-{product.ProductId}-{size}"
+                            : v.SkuCode.Trim();
+
+                        string finalSku = baseSku;
+                        if (usedSkus.Contains(finalSku))
+                        {
+                            finalSku = $"{baseSku}-{size}";
+                        }
+                        int suffix = 2;
+                        while (usedSkus.Contains(finalSku))
+                        {
+                            finalSku = $"{baseSku}-{size}-{suffix++}";
+                        }
+                        usedSkus.Add(finalSku);
+
                         var variant = new ProductVariant
                         {
                             ProductId = product.ProductId,
-                            Sku = string.IsNullOrWhiteSpace(v.SkuCode)
-                                ? $"SKU-{product.ProductId}-{Random.Shared.Next(100, 999)}"
-                                : v.SkuCode.Trim(),
-                            Color = string.IsNullOrWhiteSpace(v.Color) ? "單一色" : v.Color.Trim(),
-                            Size = string.IsNullOrWhiteSpace(v.Size) ? "F" : v.Size.Trim(),
+                            Sku = finalSku,
+                            Color = color,
+                            Size = size,
                             IsActive = true
                         };
                         _db.ProductVariants.Add(variant);
