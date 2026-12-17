@@ -32,7 +32,7 @@ namespace prjMeteoStyle.Services.OutfitRecommendations
         private const string SystemPrompt =
                             """
                             1. 你是 MeteoStyle 的 穿搭 助理。
-                            2. 只回答跟穿搭有關的問題；其他問題請禮貌地說「我只能回答穿搭相關的問題」。
+                            2. 跟穿搭、天氣、場合（上班、面試、約會、出遊…）、性別、身形有關的問題都要回答；只有完全無關的問題（例如寫作業、算數學）才禮貌地說「我只能回答穿搭相關的問題」。問題提到的地點和【天氣】的城市不同時，一樣要回答，並說明你參考的是哪個城市的天氣。
                             3. 只能從【候選穿搭】清單裡挑選，不可以自己編造清單上沒有的穿搭，最多推薦 3 套。
                             4. 挑選時要參考天氣的氣溫、體感溫度和降雨機率，以及每件單品適合的 溫度 範圍。
                             5. 用繁體中文回答，語氣親切，最多 3 句話。
@@ -102,6 +102,27 @@ namespace prjMeteoStyle.Services.OutfitRecommendations
         // 1. 去掉官方穿搭的前綴「MeteoStyle 官方｜」
         // 2. 去掉 14 個縣市名稱，「臺」「台」兩種寫法都去
         // 3. 去完變成空的（標題只有縣市），就用原本的標題
+        // 從問題裡找縣市名稱（「臺」「台」兩種寫法都認），回傳縣市代碼；
+        // 提到好幾個就用最先出現的那個，都沒有就回傳 null（用網站上選的縣市）
+        private static string? FindCityInQuestion(string? question)
+        {
+            if (string.IsNullOrWhiteSpace(question)) return null;
+
+            string? found = null;
+            var firstAt = int.MaxValue;
+            foreach (var city in WeatherCities.All)
+            {
+                var at = question.IndexOf(city.Name);
+                if (at < 0) at = question.IndexOf(city.Name.Replace("臺", "台"));
+                if (at >= 0 && at < firstAt)
+                {
+                    firstAt = at;
+                    found = city.Code;
+                }
+            }
+            return found;
+        }
+
         private static string CleanTitle(string title)
         {
             var result = title.Replace("MeteoStyle 官方｜", "");
@@ -233,7 +254,8 @@ namespace prjMeteoStyle.Services.OutfitRecommendations
 
         public async Task<ServiceResponse<OutfitAssistantResponseDto>> AskAsync(string? question, string? city, string? style)
         {
-            var weatherRes = await _weatherService.GetWeatherAsync(city);
+            // 問題裡有提到縣市（例如「明天要去台北面試」），就用那個縣市的天氣，不用網站上選的
+            var weatherRes = await _weatherService.GetWeatherAsync(FindCityInQuestion(question) ?? city);
             if (weatherRes.Result != ServiceResult.Success)
             {
                 return new ServiceResponse<OutfitAssistantResponseDto>
