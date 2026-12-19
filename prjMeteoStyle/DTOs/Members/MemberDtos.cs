@@ -17,6 +17,32 @@ public sealed class LoginMemberRequest
     public bool Remember { get; init; }
 }
 
+// 密碼正確且驗證信寄出後，回傳給登入頁的資料。
+public sealed record EmailLoginChallengeResponse(
+    bool RequiresTwoFactor,
+    string VerificationId,
+    string MaskedEmail);
+
+// 接收登入頁送回的識別碼和會員輸入的驗證碼。
+public sealed class VerifyEmailLoginRequest
+{
+    [Required(ErrorMessage = "缺少登入驗證識別碼")]
+    [RegularExpression(@"[0-9a-fA-F]{64}", ErrorMessage = "登入驗證識別碼格式不正確")]
+    public string VerificationId { get; init; } = "";
+
+    [Required(ErrorMessage = "請填驗證碼")]
+    [RegularExpression(@"[0-9]{6}", ErrorMessage = "請輸入六位數驗證碼")]
+    public string Code { get; init; } = "";
+}
+
+// 接收登入頁送來的識別碼，找出需要重新寄信的登入。
+public sealed class ResendEmailLoginRequest
+{
+    [Required(ErrorMessage = "缺少登入驗證識別碼")]
+    [RegularExpression(@"[0-9a-fA-F]{64}", ErrorMessage = "登入驗證識別碼格式不正確")]
+    public string VerificationId { get; init; } = "";
+}
+
 // 接收 Vue 送過來的 Google 登入證明。
 public sealed class GoogleLoginRequest
 {
@@ -78,6 +104,13 @@ public class UpdateMemberRequest
 }
 public sealed class AdminUpdateMemberRequest : UpdateMemberRequest
 {
+    [StringLength(128, MinimumLength = 8, ErrorMessage = "密碼長度需為 8 到 128 碼")]
+    [RegularExpression(@"(?s)(?=.*[a-zA-Z])(?=.*[0-9]).+", ErrorMessage = "密碼要有英文與數字")]
+    public string? NewPassword { get; init; }
+
+    [StringLength(64, ErrorMessage = "後台重設金鑰格式不正確")]
+    public string? ResetKey { get; init; }
+
     [StringLength(254, MinimumLength = 1, ErrorMessage = "電子郵件長度需為 1 到 254 個字元")]
     [RegularExpression(@"[^\s@]+@[^\s@]+\.[^\s@]+", ErrorMessage = "電子郵件格式不對")]
     public string? Email { get; init; }

@@ -29,7 +29,7 @@
     <Folder Include="Services\Auth\" />
     <Folder Include="Services\Employees\" />
     <Folder Include="Services\Members\" />
-    <Folder Include="wwwroot\pictures\" />
+    <Folder Include="wwwroot\images\outfits\" />
   </ItemGroup>
 
   <ItemGroup>

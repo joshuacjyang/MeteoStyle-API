@@ -1,9 +1,13 @@
 //建立 LINQ 表達式，例如會員資料的轉換規則
 using System.Linq.Expressions;
 using System.Security.Claims;
+//可以使用 CryptographicOperations.FixedTimeEquals() 比對兩份 CodeHash
+using System.Security.Cryptography;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using System.Text;
 //檢查手機號碼等文字格式
 using System.Text.RegularExpressions;
 //使用 Controller、Ok、NotFound 等功能
@@ -20,6 +24,10 @@ using prjMeteoStyle.Data;
 using prjMeteoStyle.DTOs.Members;
 //使用 User 等資料庫模型
 using prjMeteoStyle.Models;
+//能使用 IMemoryCache 和 cache.Set(...)
+using Microsoft.Extensions.Caching.Memory;
+//能使用 EmailLoginCodeGenerator
+using prjMeteoStyle.Services.Members;
 
 //寄送電子郵件
 using System.Net;
@@ -39,6 +47,12 @@ namespace prjMeteoStyle.Controllers;
 public sealed class MembersController(MeteoStyleContext context) : ControllerBase
 {
     private const string DemoPasswordPlaceholder = "DEMO_ONLY_NOT_A_LOGIN_HASH";
+    private const string PasswordHashPrefix = "ASP.NET Core Identity password hash (version 3):";
+    private static readonly PasswordHasher<User> PasswordHasher = new();
+    private static readonly object EmailLoginSendLock = new(); 
+
+    private static readonly object EmailLoginVerifyLock = new(); //同時送來的驗證請求依序檢查快取。即使會員連按兩次確認，同一組碼也只能成功使用一次。
+    private const int MaxEmailLoginCodeAttempts = 5;  //每次登入識別碼的錯誤次數上限設為五次。
 
     //白話：打造一張「私人、共用、而且護貝不能亂改」卡片，名字叫 MemberProjection，裡面有挑選要給前端的會員資料，
     //Func：輸入：User，輸出：MemberResponse，包一層 Expression 把裡面的步驟翻譯成「資料庫的語言（SQL）」
@@ -64,7 +78,11 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     [HttpPost("login")]   //POST /api/members/login
     //要求瀏覽器和中間的快取服務不要存下這次回應，因為回應含有會員資料。
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-    public async Task<ActionResult<MemberResponse>> Login(LoginMemberRequest request, CancellationToken cancellationToken)
+    public async Task<ActionResult<EmailLoginChallengeResponse>> Login(
+        LoginMemberRequest request,
+        [FromServices] IConfiguration configuration,
+        [FromServices] IMemoryCache cache,
+        CancellationToken cancellationToken)
     {
         var email = request.Email.Trim().ToLowerInvariant();
         var user = await context.Users
@@ -81,9 +99,223 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return InvalidLogin();
         }
 
-        await SignInMemberAsync(user, request.Remember);
+        // 檢查這位會員是否還在寄信冷卻時間內。
+        // 如果可以寄，就先登記這次的寄送資格，並回傳 null。
+        var sendLimitError = ReserveEmailLoginSend(cache, user.UserId);
+        // 如果收到錯誤回應，就直接回傳給前端，結束這次請求。
+        if (sendLimitError is not null)
+        {
+            return sendLimitError;
+        }
+
+        string verificationId = EmailLoginCodeGenerator.CreateVerificationId();
+        string code = EmailLoginCodeGenerator.CreateCode();
+
+        try
+        {
+            await SendEmailLoginCodeAsync(
+                user.Email, code, configuration, cancellationToken);
+        }
+        catch (Exception ex) when (ex is SmtpException
+            or InvalidOperationException or FormatException)
+        {
+            return StatusCode(503, new
+            {
+                error = new
+                {
+                    code = "EMAIL_LOGIN_SEND_FAILED",
+                    message = "目前無法寄送登入驗證碼，請稍後再試。"
+                }
+            });
+        }
+
+        var pendingLogin = EmailLoginCodeGenerator.CreatePendingLogin(
+            user.UserId, request.Remember, verificationId, code);
+
+        string challengeKey = $"email-login:{verificationId}";
+        cache.Set(challengeKey, pendingLogin, pendingLogin.ExpiresAtUtc);
+
+        // 找出 @ 的位置，第一個字元的位置是 0，找不到 @ 時會得到 -1。
+        int atIndex = user.Email.IndexOf('@');
+        // @ 前至少有兩個字元時，保留首字元和從 @ 開始的部分，例如 amy@example.com → a***@example.com。
+        // 其餘情況只顯示 ***。
+        string maskedEmail = atIndex > 1 ? $"{user.Email[0]}***{user.Email[atIndex..]}" : "***"; 
+
+        return Ok(new EmailLoginChallengeResponse(
+            true, verificationId, maskedEmail));
+    }
+
+    //==========================================================================
+
+    [HttpPost("verify-login-code")]  //POST /api/members/verify-login-code
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)] //要求瀏覽器和中間的快取服務不要儲存這次 HTTP 回應，因為成功時會包含會員資料。
+    public async Task<ActionResult<MemberResponse>> VerifyLoginCode(VerifyEmailLoginRequest request, [FromServices] IMemoryCache cache, CancellationToken cancellationToken)
+    {
+        string challengeKey = $"email-login:{request.VerificationId}";
+        PendingEmailLogin? pendingLogin;
+
+        // 查找、計次和移除要在同一段 lock 內完成。
+        lock (EmailLoginVerifyLock)
+        {
+            if (!cache.TryGetValue(challengeKey, out pendingLogin) ||
+                pendingLogin is null ||
+                pendingLogin.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+            {
+                return InvalidEmailLoginCode();
+            }
+
+            byte[] submittedHash = EmailLoginCodeGenerator.ComputeCodeHash(
+                request.VerificationId, request.Code);
+
+            if (!CryptographicOperations.FixedTimeEquals(
+                submittedHash, pendingLogin.CodeHash))
+            {
+                pendingLogin.FailedAttempts++;
+
+                if (pendingLogin.FailedAttempts >= MaxEmailLoginCodeAttempts)
+                {
+                    cache.Remove(challengeKey);
+                }
+
+                return InvalidEmailLoginCode();
+            }
+
+            // 比對成功後立即移除，同一組驗證碼只能用一次。
+            cache.Remove(challengeKey);
+        }
+
+        var user = await context.Users.SingleOrDefaultAsync(
+            user => user.UserId == pendingLogin.UserId && user.Status == "ACTIVE",
+            cancellationToken);
+
+        if (user is null)
+        {
+            return InvalidEmailLoginCode();
+        }
+
+        await SignInMemberAsync(user, pendingLogin.Remember);
         return Ok(ToMemberResponse(user));
     }
+    //==========================================================================
+
+    [HttpPost("resend-login-code")]  //POST /api/members/resend-login-code
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> ResendLoginCode(ResendEmailLoginRequest request, [FromServices] IConfiguration configuration, [FromServices] IMemoryCache cache,CancellationToken cancellationToken)
+    {
+        string challengeKey = $"email-login:{request.VerificationId}";
+
+        if (!cache.TryGetValue(challengeKey, out PendingEmailLogin? pendingLogin) || pendingLogin is null || pendingLogin.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+        {
+            return InvalidEmailLoginCode();
+        }
+
+        var user = await context.Users.SingleOrDefaultAsync(
+            user => user.UserId == pendingLogin.UserId && user.Status == "ACTIVE",
+            cancellationToken);
+
+        if (user is null)
+        {
+            return InvalidEmailLoginCode();
+        }
+
+        var sendLimitError = ReserveEmailLoginSend(cache, user.UserId);
+        if (sendLimitError is not null)
+        {
+            return sendLimitError;
+        }
+
+        string newCode = EmailLoginCodeGenerator.CreateCode();
+        byte[] newHash = EmailLoginCodeGenerator.ComputeCodeHash(
+            request.VerificationId, newCode);
+
+        // 如果剛好抽到原本的六位數，就再抽一次。
+        while (CryptographicOperations.FixedTimeEquals(newHash, pendingLogin.CodeHash))
+        {
+            newCode = EmailLoginCodeGenerator.CreateCode();
+            newHash = EmailLoginCodeGenerator.ComputeCodeHash(
+                request.VerificationId, newCode);
+        }
+
+        try
+        {
+            await SendEmailLoginCodeAsync(
+                user.Email, newCode, configuration, cancellationToken);
+        }
+        catch (Exception ex) when (ex is SmtpException
+            or InvalidOperationException or FormatException)
+        {
+            return StatusCode(503, new
+            {
+                error = new
+                {
+                    code = "EMAIL_LOGIN_SEND_FAILED",
+                    message = "目前無法寄送登入驗證碼，請稍後再試。"
+                }
+            });
+        }
+
+        lock (EmailLoginVerifyLock)
+        {
+            // 寄信期間，原本的登入可能已驗證成功、到期或失效。
+            if (!cache.TryGetValue(challengeKey, out PendingEmailLogin? currentLogin) ||
+                currentLogin is null ||
+                !ReferenceEquals(currentLogin, pendingLogin) ||
+                currentLogin.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+            {
+                return InvalidEmailLoginCode();
+            }
+
+            var replacement = EmailLoginCodeGenerator.CreatePendingLogin(
+                user.UserId, currentLogin.Remember, request.VerificationId, newCode);
+
+            replacement.FailedAttempts = currentLogin.FailedAttempts;
+            cache.Set(challengeKey, replacement, replacement.ExpiresAtUtc);
+        }
+
+        return NoContent();
+    }
+
+
+    // 檢查這位會員是否可以申請寄送驗證碼。
+    // 可以寄時，先登記 60 秒的寄送間隔並回傳 null。
+    // 寄送間隔還沒結束時，回傳 HTTP 429，請會員稍後再試。
+    private ObjectResult? ReserveEmailLoginSend(IMemoryCache cache, long userId)
+    {
+        // 用會員編號組出快取鍵，例如會員 25 的鍵是 email-login-send:25
+        string sendLimitKey = $"email-login-send:{userId}";
+
+        // 讓請求輪流執行「查詢」和「登記」，避免兩個請求同時查到可以寄。
+        lock (EmailLoginSendLock)
+        {
+            if (cache.TryGetValue(sendLimitKey, out _))
+            {
+                return StatusCode(429, new
+                {
+                    error = new
+                    {
+                        code = "EMAIL_LOGIN_SEND_LIMIT",
+                        message = "請等 60 秒後再試一次。"
+                    }
+                });
+            }
+
+            cache.Set(sendLimitKey, true, TimeSpan.FromSeconds(60));
+            return null;
+        }
+    }
+
+    private BadRequestObjectResult InvalidEmailLoginCode()
+    {
+        return BadRequest(new
+        {
+            error = new
+            {
+                code = "INVALID_EMAIL_LOGIN_CODE",
+                message = "驗證碼不正確或已失效，請確認後重試，或重新登入取得新碼。"
+            }
+        });
+    }
+    //==========================================================================
 
     // 用會員編號建立登入身分，並依「記住登入」選項發出 Cookie。
     private Task SignInMemberAsync(User user, bool remember)
@@ -215,8 +447,7 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     //==========================================================================
 
     [HttpPost("forgot-password")]  //POST /api/members/forgot-password
-    public async Task<IActionResult> ForgotPassword(
-        
+    public async Task<IActionResult> ForgotPassword(      
         ForgotPasswordRequest request,  // 會員輸入的電子郵件
         [FromServices] IConfiguration configuration,   // 讀取 appsettings.json 或 secrets.json 的設定值
         CancellationToken cancellationToken  // 取消請求的通知，避免在等待時程過久
@@ -250,7 +481,9 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             senderEmail,  //string from(寄件人)
             registeredMember.Email,  //string to(收件人)
             "MeteoStyle穿搭｜會員密碼通知",  //string? subject(信件標題)
-           $"您好，您的會員密碼為：{registeredMember.Password}"  //string? body(信件內容)
+           IsHashedPassword(registeredMember.Password)
+               ? "您好，請聯絡客服協助重設您的會員密碼。"
+               : $"您好，您的會員密碼為：{registeredMember.Password}"
          );
 
 
@@ -265,6 +498,33 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
 
         return NoContent();
     }
+    //==========================================================================
+
+    // 使用現有的 Gmail 設定寄送登入驗證碼。
+    private static async Task SendEmailLoginCodeAsync(string recipientEmail, string code, IConfiguration configuration, CancellationToken cancellationToken)
+    {
+        string? senderEmail = configuration["Smtp:SenderEmail"];
+        string? appPassword = configuration["Smtp:AppPassword"];
+
+        if (string.IsNullOrWhiteSpace(senderEmail) ||
+            string.IsNullOrWhiteSpace(appPassword))
+        {
+            throw new InvalidOperationException("尚未設定 Gmail 寄件帳號或應用程式密碼。");
+        }
+
+        using var message = new MailMessage(
+            senderEmail,
+            recipientEmail,
+            "MeteoStyle 穿搭｜會員登入驗證碼",
+            $"您的登入驗證碼為：{code}\n\n此驗證碼有效時間為 5 分鐘，請勿轉傳。");
+
+        using var smtp = new SmtpClient("smtp.gmail.com", 587);
+        smtp.EnableSsl = true;
+        smtp.Credentials = new NetworkCredential(senderEmail, appPassword);
+
+        await smtp.SendMailAsync(message, cancellationToken);
+    }
+
     //==========================================================================
 
     [Authorize]
@@ -758,11 +1018,14 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         var previousPassword = user.PasswordHash;
         // SQL 逐字區分大小寫，再比對位元組長度，避免尾端空白被當成相同。
         var previousPasswordBytes = previousPassword.Length * sizeof(char);
+        var nextPassword = IsHashedPassword(previousPassword)
+            ? PasswordHashPrefix + PasswordHasher.HashPassword(user, request.Next)
+            : request.Next;
         var updated = await activeMember
             .Where(member => EF.Functions.Collate(member.PasswordHash, "Latin1_General_BIN2") == previousPassword
                 && EF.Functions.DataLength(member.PasswordHash) == previousPasswordBytes)
             .ExecuteUpdateAsync(
-                updates => updates.SetProperty(member => member.PasswordHash, request.Next),
+                updates => updates.SetProperty(member => member.PasswordHash, nextPassword),
                 cancellationToken);
 
         // 查詢條件沒有命中時，這次沒有寫入密碼，請會員重新確認。
@@ -1041,8 +1304,24 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
     //==========================================================================
 
     [HttpPut("{id:long}")]  //PUT/api/members/{id}
-    public async Task<ActionResult<MemberResponse>> Update(long id, AdminUpdateMemberRequest request, CancellationToken cancellationToken)
+    public async Task<ActionResult<MemberResponse>> Update(long id, AdminUpdateMemberRequest request,
+        [FromServices] IConfiguration configuration, CancellationToken cancellationToken)
     {
+        if (request.NewPassword is not null)
+        {
+            var resetKey = configuration["AdminMemberPassword:ResetKey"];
+            if (resetKey is null || !Regex.IsMatch(resetKey, @"\A[0-9a-fA-F]{64}\z"))
+            {
+                return StatusCode(503, new { error = new { message = "API 尚未設定後台重設金鑰" } });
+            }
+
+            if (request.ResetKey is null || !CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(resetKey), Encoding.UTF8.GetBytes(request.ResetKey)))
+            {
+                return StatusCode(403, new { error = new { message = "後台重設金鑰不正確" } });
+            }
+        }
+
         // 後台仍可以依指定編號編輯會員，沿用相同的欄位檢查和儲存流程。
         return await UpdateProfile(id, request, cancellationToken, onlyActiveMember: false);
     }
@@ -1097,6 +1376,11 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         // 如果收到的是管理員用的修改表單，就用 adminRequest 這個名字來讀它。
         if (request is AdminUpdateMemberRequest adminRequest)
         {
+            if (adminRequest.NewPassword is not null)
+            {
+                user.PasswordHash = PasswordHashPrefix + PasswordHasher.HashPassword(user, adminRequest.NewPassword);
+            }
+
             // 有傳 Email，才更新會員的 Email。收到 null 就保留原本的值。
             if (adminRequest.Email is not null)
             {
@@ -1145,6 +1429,12 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
         return long.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out id);
     }
 
+    private static bool IsHashedPassword(string storedPassword)
+    {
+        // 舊密碼最多 128 碼。加上標記的雜湊更長，可以分辨兩種資料。
+        return storedPassword.Length > 128 && storedPassword.StartsWith(PasswordHashPrefix, StringComparison.Ordinal);
+    }
+
     private static bool PasswordMatches(User user, string password)
     {
         var storedPassword = user.PasswordHash;
@@ -1154,7 +1444,13 @@ public sealed class MembersController(MeteoStyleContext context) : ControllerBas
             return false;
         }
 
-        // 直接比對密碼，區分大小寫。
+        if (IsHashedPassword(storedPassword))
+        {
+            var hash = storedPassword[PasswordHashPrefix.Length..];
+            return PasswordHasher.VerifyHashedPassword(user, hash, password) != PasswordVerificationResult.Failed;
+        }
+
+        // 舊會員的密碼沿用原本的比對方式。
         return string.Equals(storedPassword, password, StringComparison.Ordinal);
     }
     //==========================================================================
