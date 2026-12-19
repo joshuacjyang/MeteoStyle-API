@@ -9,6 +9,7 @@ using prjMeteoStyle.Services.Carts;
 using prjMeteoStyle.Services.Categories;
 using prjMeteoStyle.Services.Community;
 using prjMeteoStyle.Services.Favorites;
+using prjMeteoStyle.Services.Logistics;
 using prjMeteoStyle.Services.Orders;
 using prjMeteoStyle.Services.OutfitRecommendations;
 using prjMeteoStyle.Services.Payments;
@@ -49,6 +50,8 @@ builder.Services.AddScoped<IOrderService, OrderService>();
 builder.Services.AddHostedService<OrderTimeoutService>(); // 每分鐘自動取消逾時未付款的訂單並還庫存
 // 綠界金流（測試環境）：設定在 appsettings.json 的 "Ecpay" 區塊
 builder.Services.Configure<EcpayOptions>(builder.Configuration.GetSection("Ecpay"));
+// 綠界物流（測試環境，7-11 店到店）：設定在 appsettings.json 的 "EcpayLogistics" 區塊
+builder.Services.Configure<EcpayLogisticsOptions>(builder.Configuration.GetSection("EcpayLogistics"));
 builder.Services.AddScoped<IEcpayPaymentService, EcpayPaymentService>();
 builder.Services.AddScoped<IAdminOrderService, AdminOrderService>(); // 員工後台：訂單管理（出貨、已送達）
 builder.Services.AddHttpClient<IOutfitRecommendationService, OutfitRecommendationService>(client =>
