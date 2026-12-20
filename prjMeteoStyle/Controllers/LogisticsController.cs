@@ -46,9 +46,9 @@ namespace prjMeteoStyle.Controllers
         {
             var frontend = _options.FrontendBaseUrl.TrimEnd('/');
             if (string.IsNullOrWhiteSpace(CVSStoreID)) { return Redirect($"{frontend}/checkout?storeError=1"); }
-            var storeId = Uri.EscapeDataString(CVSStoreID ?? "");
-            var storeName = Uri.EscapeDataString(CVSStoreName ?? "");
-            var storeAddress = Uri.EscapeDataString(CVSAddress ?? "");
+            var storeId = Uri.EscapeDataString((CVSStoreID ?? "").Trim());
+            var storeName = Uri.EscapeDataString((CVSStoreName ?? "").Trim());
+            var storeAddress = Uri.EscapeDataString((CVSAddress ?? "").Trim());
 
             var url = $"{frontend}/checkout?storeId={storeId}&storeName={storeName}&storeAddress={storeAddress}";
             return Redirect(url);
